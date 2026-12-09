@@ -1,0 +1,45 @@
+{
+  "expo": {
+    "name": "Shadow Cast",
+    "slug": "shadow-cast",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "splash": {
+      "image": "./assets/splash.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#ffffff"
+    },
+    "assetBundlePatterns": ["**/*"],
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.shadowcast.app"
+    },
+    "android": {
+      "package": "com.shadowcast.app",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundImage": "./assets/adaptive-icon-background.png"
+      }
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "scheme": "shadowcast",
+    "plugins": [
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "允许 Shadow Cast 访问相册以选择照片。照片仅保存在你的手机本地，不会上传到任何服务器。"
+        }
+      ],
+      [
+        "expo-media-library",
+        {
+          "saveToPhotoAlbum": "允许 Shadow Cast 将导出的影子卡片 PNG 保存到系统相册。"
+        }
+      ]
+    ]
+  }
+}

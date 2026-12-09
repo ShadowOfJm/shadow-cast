@@ -1,0 +1,27 @@
+# Dependencies
+node_modules/
+.expo/
+dist/
+web-build/
+
+# Native projects (regenerate with `npx expo prebuild`)
+android/
+ios/
+
+# Build artifacts
+*.apk
+*.aab
+*.log
+
+# macOS
+.DS_Store
+
+# Editors
+.idea/
+.vscode/
+*.swp
+
+# Signing material - never commit
+*.keystore
+*.jks
+keystore.properties
