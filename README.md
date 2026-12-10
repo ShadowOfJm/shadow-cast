@@ -10,13 +10,11 @@
 
 不想折腾环境的话，直接下载 APK：
 
-**[⬇ 下载 shadow-cast-release.apk](https://github.com/<your-account>/shadow-cast/releases/latest/download/shadow-cast-release.apk)**（约 34 MB，arm64-v8a）
+**[⬇ 下载 shadow-cast-release.apk](https://github.com/ShadowOfJm/shadow-cast/releases/latest/download/shadow-cast-release.apk)**（约 34 MB，arm64-v8a）
 
 - 传到安卓手机后点击安装，首次需要允许"未知来源"
 - 已用 **debug 证书**签名 —— 可以直接装，但**不能上架应用商店**；换手机重装如果提示签名冲突，先卸载旧版
 - 需要 **Android 7.0 (API 24) 以上**、arm64 架构的设备（2018 年后的手机基本都是）
-
-<!-- TODO: 把上面的链接换成你自己的仓库地址；APK 用 GitHub Release 托管，不要直接提交进仓库 -->
 
 ## 功能
 

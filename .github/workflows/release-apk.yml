@@ -31,6 +31,12 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
+      - name: Generate native project
+        run: npx expo prebuild --platform android --no-install
+
+      # Must come after prebuild: android/ is gitignored and only exists
+      # once the native project has been generated, so hashing it before
+      # that would always produce an empty hash.
       - name: Cache Gradle
         uses: actions/cache@v4
         with:
@@ -39,9 +45,6 @@ jobs:
             ~/.gradle/wrapper
           key: gradle-${{ runner.os }}-${{ hashFiles('android/**/*.gradle*') }}
           restore-keys: gradle-${{ runner.os }}-
-
-      - name: Generate native project
-        run: npx expo prebuild --platform android --no-install
 
       - name: Build release APK
         working-directory: android
