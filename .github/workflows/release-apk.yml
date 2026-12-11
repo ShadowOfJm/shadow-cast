@@ -90,17 +90,25 @@ jobs:
           ./gradlew assembleRelease --no-daemon \
             -PreactNativeArchitectures=${{ github.event.inputs.abi || 'arm64-v8a' }}
 
+      # Gradle names the output app-release.apk. Rename it so the download URL
+      # the README advertises (releases/latest/download/shadow-cast-release.apk)
+      # actually resolves — asset names must match exactly.
+      - name: Rename APK
+        run: |
+          mkdir -p dist
+          cp android/app/build/outputs/apk/release/app-release.apk dist/shadow-cast-release.apk
+
       - name: Upload APK as workflow artifact
         uses: actions/upload-artifact@v4
         with:
           name: shadow-cast-release
-          path: android/app/build/outputs/apk/release/app-release.apk
+          path: dist/shadow-cast-release.apk
           if-no-files-found: error
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: android/app/build/outputs/apk/release/app-release.apk
+          files: dist/shadow-cast-release.apk
           generate_release_notes: true
           fail_on_unmatched_files: true
