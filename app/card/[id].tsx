@@ -3,7 +3,7 @@ import type { ElementRef } from 'react'
 import { ActivityIndicator, Alert, Pressable, ScrollView, Text, View } from 'react-native'
 import { StyleSheet } from 'react-native'
 import { captureRef } from 'react-native-view-shot'
-import * as MediaLibrary from 'expo-media-library'
+import * as MediaLibrary from 'expo-media-library/legacy'
 import { router, useLocalSearchParams } from 'expo-router'
 import { deleteCard, getCard } from '../../src/database'
 import { removePhotos } from '../../src/photo'
@@ -26,11 +26,16 @@ export default function CardDetailScreen() {
     if (exporting) return
     setExporting(true)
     try {
+      const perm = await MediaLibrary.requestPermissionsAsync(true)
+      if (!perm.granted) {
+        Alert.alert('无法导出', '需要相册写入权限才能保存图片')
+        return
+      }
       const uri = await captureRef(ref.current!, { format: 'png', quality: 1, result: 'tmpfile' })
       await MediaLibrary.saveToLibraryAsync(uri)
       Alert.alert('已保存到相册')
-    } catch {
-      Alert.alert('导出失败')
+    } catch (e) {
+      Alert.alert('导出失败', e instanceof Error ? e.message : String(e))
     } finally {
       setExporting(false)
     }
@@ -70,7 +75,7 @@ export default function CardDetailScreen() {
 
   return (
     <ScrollView contentContainerStyle={styles.content}>
-      <View ref={ref}>
+      <View ref={ref} collapsable={false}>
         <CardView
           date={card.date}
           weather={card.weather}

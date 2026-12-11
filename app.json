@@ -13,6 +13,7 @@
     },
     "android": {
       "package": "com.shadowcast.app",
+      "versionCode": 1,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundImage": "./assets/adaptive-icon-background.png"

@@ -25,6 +25,14 @@ function sameDay(a: Date, b: Date): boolean {
   return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate()
 }
 
+function makeId(): string {
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0
+    const v = c === 'x' ? r : (r & 0x3) | 0x8
+    return v.toString(16)
+  })
+}
+
 export default function IndexScreen() {
   const today = new Date()
   const [selectedDate, setSelectedDate] = useState<string>(toLocalDateString(today))
@@ -71,10 +79,6 @@ export default function IndexScreen() {
   }
 
   const onSave = () => {
-    if (photos.length < 3 || photos.length > 5) {
-      Alert.alert('请选择 3~5 张照片')
-      return
-    }
     if (!weather) {
       Alert.alert('请选择天气')
       return
@@ -87,7 +91,7 @@ export default function IndexScreen() {
       Alert.alert('请填写一句话')
       return
     }
-    const id = crypto.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+    const id = makeId()
     saveCard({
       id,
       date: selectedDate,

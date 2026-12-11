@@ -17,7 +17,7 @@ interface TabDef {
 }
 
 const TABS: TabDef[] = [
-  { key: 'index', label: '新建', outlineName: 'camera-outline', solidName: 'camera', path: 'index' },
+  { key: 'index', label: '新建', outlineName: 'camera-outline', solidName: 'camera', path: '/' },
   { key: 'history', label: '历史', outlineName: 'archive-outline', solidName: 'archive', path: 'history' },
   { key: 'settings', label: '设置', outlineName: 'cog-outline', solidName: 'cog', path: 'settings' },
 ]
