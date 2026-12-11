@@ -37,8 +37,14 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      # setup-android's default `packages` input asks for `tools platform-tools`,
+      # and `tools` no longer exists in the SDK repository — the action dies with
+      # "Failed to find package 'tools'" before any build step runs. The runner
+      # image already ships platform-tools, so ask for nothing else.
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
 
       - name: Generate native project
         run: npx expo prebuild --platform android --no-install
