@@ -8,7 +8,7 @@ import { useTabBarPadding } from '../src/hooks/useTabBarPadding'
 import { colors, fontSize, radius, shadow, spacing } from '../src/theme'
 
 export default function SettingsScreen() {
-  const version = Constants.expoConfig?.version ?? '1.0.0'
+  const version = Constants.expoConfig?.version ?? '1.2.0'
   const bottomPadding = useTabBarPadding()
 
   const onClear = () => {

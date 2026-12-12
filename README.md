@@ -152,4 +152,13 @@ scripts/
 
 ## 许可证
 
-MIT License © 2026 Shadow Cast
+MIT License © 2026 ShadowOfJm
+
+## 参与贡献
+
+欢迎提 Issue 和 Pull Request。动手前建议先读一下：
+
+- **[CONTRIBUTING.md](CONTRIBUTING.md)** — 怎么跑起来、怎么提 PR、提交信息怎么写
+- **[docs/build-windows.md](docs/build-windows.md)** — Windows 构建的长路径坑
+
+代码风格：TypeScript strict，组件拆到 `src/components/`，设计 token 集中在 `src/theme.ts`（不要在别处硬编码颜色和间距）。改完请跑 `npm run typecheck`。

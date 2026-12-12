@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 使用问题 / 讨论
+    url: https://github.com/ShadowOfJm/shadow-cast/discussions
+    about: 提问、用法、想法 —— 适合不确定该不该开 Issue 的情况

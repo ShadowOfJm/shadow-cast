@@ -1,0 +1,25 @@
+name: 功能建议
+description: 提一个 Shadow Cast 的新功能想法
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 你想解决什么问题
+      description: 先说问题，别直接跳到方案 —— 这样我们能一起想想有没有更好的做法
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 你设想的做法
+    validations:
+      required: false
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 你考虑过的其他方案
+    validations:
+      required: false

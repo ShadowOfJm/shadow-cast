@@ -1,14 +1,35 @@
 {
   "name": "shadow-cast",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "main": "expo-router/entry",
   "private": true,
+  "description": "纯本地离线照片卡片 App — 把一天的照片、天气、心情和地点合成一张「影子卡片」。",
+  "license": "MIT",
+  "author": "ShadowOfJm <212329452@qq.com>",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ShadowOfJm/shadow-cast.git"
+  },
+  "homepage": "https://github.com/ShadowOfJm/shadow-cast#readme",
+  "bugs": {
+    "url": "https://github.com/ShadowOfJm/shadow-cast/issues"
+  },
+  "keywords": [
+    "expo",
+    "react-native",
+    "offline",
+    "privacy",
+    "photo",
+    "card",
+    "android"
+  ],
   "scripts": {
     "start": "expo start",
     "android": "expo run:android",
     "ios": "expo run:ios",
     "web": "expo start --web",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "build:apk": "scripts/build-apk.sh"
   },
   "dependencies": {
     "@expo/vector-icons": "^15.1.1",

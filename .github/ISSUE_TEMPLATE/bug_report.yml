@@ -1,0 +1,55 @@
+name: Bug 反馈
+description: 报告一个 Shadow Cast 的问题
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: 出了什么问题
+      description: 描述你看到的现象
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 打开「新建卡片」
+        2. 选 3 张照片
+        3. 点「保存卡片」
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: 你期望的结果
+    validations:
+      required: false
+
+  - type: input
+    id: version
+    attributes:
+      label: App 版本
+      description: 设置页右下角显示的版本号
+      placeholder: 1.2.0
+    validations:
+      required: true
+
+  - type: input
+    id: device
+    attributes:
+      label: 手机型号与系统版本
+      placeholder: Pixel 8 · Android 15
+    validations:
+      required: true
+
+  - type: textarea
+    id: screenshots
+    attributes:
+      label: 截图
+      description: |
+        拖拽上传。**请不要贴含有你个人照片的截图** —— 用示例图或裁掉敏感部分。
+    validations:
+      required: false
