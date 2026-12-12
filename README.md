@@ -10,7 +10,7 @@
 
 不想折腾环境的话，直接下载 APK：
 
-**[⬇ 下载 shadow-cast-release.apk](https://github.com/ShadowOfJm/shadow-cast/releases/latest/download/shadow-cast-release.apk)**（约 34 MB，arm64-v8a）
+**[⬇ 从 Releases 页下载](https://github.com/ShadowOfJm/shadow-cast/releases/latest)**（约 34 MB，arm64-v8a）
 
 - 传到安卓手机后点击安装，首次需要允许"未知来源"
 - 需要 **Android 7.0 (API 24) 以上**、arm64 架构的设备（2018 年后的手机基本都是）
