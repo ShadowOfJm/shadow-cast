@@ -5,6 +5,24 @@
 - **只发一个 ABI 能显著减小体积**：`./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a`。默认会构建 armeabi-v7a / arm64-v8a / x86 / x86_64 四套，APK 约 103 MB；只留 arm64-v8a 约 **34 MB**（本仓库发布的版本就是只留 arm64）
 - **NDK 版本要对上**：Expo SDK 58 要求的 NDK 版本见 `android/build.gradle` 里的 `ndkVersion`
 
+## 快速开始
+
+```bat
+REM 打包（会自动探测 JDK 17 与 Android SDK）
+scripts\build-apk.bat
+```
+
+脚本依赖 `JAVA_HOME`（必须是 **JDK 17**，JDK 21/25 跑不了 Expo 58 的 Gradle 插件）、`ANDROID_HOME`、以及已装好的 `node_modules`。
+
+本机特有的路径（代理、独立的 gradle 缓存目录、额外的 PATH 目录）写进 `scripts/build-apk.local.bat`：
+
+```bat
+set "GRADLE_USER_HOME=D:\gradle-home"
+set "PATH=D:\AndroidSdk\build-tools\36.0.0;%PATH%"
+```
+
+该文件已在 `.gitignore` 中，不会进仓库。
+
 ## Windows 长路径（最容易卡住的地方）
 
 在 Windows 上构建 React Native 原生代码，有**两道**各自独立的长度限制。CMake 会在 `node_modules` 下面生成 `.cpp.o` 的中间产物路径：

@@ -19,8 +19,9 @@ ios/
 .npm-cache/
 .acl-recovery/
 
-# 本机专用的构建脚本（硬编码本地路径，不通用）
-build.sh
+# Machine-local build overrides (paths, proxies, gradle home)
+scripts/build-apk.local.sh
+scripts/build-apk.local.bat
 
 # macOS
 .DS_Store

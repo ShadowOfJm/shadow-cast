@@ -72,17 +72,33 @@ cd android
 
 产物在 `android/app/build/outputs/apk/release/app-release.apk`，传到手机安装即可（首次安装需允许"未知来源"）。
 
-Windows 上也可以直接用仓库里的脚本（会检查 JDK / SDK / node_modules 是否就绪）：
+仓库自带构建脚本，会自动探测 JDK 17 与 Android SDK、检查依赖是否就绪，然后打包：
 
 ```bat
-set JAVA_HOME=C:\Program Files\Java\jdk-17
-set ANDROID_HOME=C:\Users\<you>\AppData\Local\Android\Sdk
+REM Windows
 scripts\build-apk.bat
 ```
+
+```bash
+# Linux / macOS / Git Bash
+scripts/build-apk.sh
+```
+
+常用参数：
+
+| 参数 | 作用 |
+| --- | --- |
+| `--all-abis` | 构建全部四种 ABI（不只 arm64，包会大到 ~103 MB） |
+| `--prebuild` | 先重新生成原生工程再构建 |
+| `--clean` | 清掉 gradle / CMake 缓存后全量重建 |
+
+脚本优先用环境变量 `JAVA_HOME` / `ANDROID_HOME`；本机的特殊路径（代理、独立的 gradle 缓存目录等）写进 `scripts/build-apk.local.sh`（Windows 用 `scripts/build-apk.local.bat`）—— 该文件已被 `.gitignore` 忽略，不会进仓库。
 
 用 Android Studio 的话，直接 **Build → Generate Signed App Bundle / APK** 也一样。
 
 > **签名**：本地 `./gradlew assembleRelease` 默认用 Android 通用 debug 证书签名 —— 能装，但任何人用同一把公钥签同名包都能覆盖安装，**不要这样分发**。仓库的 CI 走 `scripts/inject-signing.js`：只要配好四个仓库 Secret（`KEYSTORE_BASE64` / `KEYSTORE_PASSWORD` / `KEY_ALIAS` / `KEY_PASSWORD`），构建时就会把自有证书注入 release 变体；没配则退回 debug 证书并打警告。**keystore 永远不要提交进仓库。**
+>
+> 本项目是开源软件，**默认就用 debug 证书**：Release 页上的 APK 供人体验与二次分发；要上架应用商店，请用你自己的 keystore 重新签名。
 
 ### 命令行构建踩坑
 
@@ -109,7 +125,9 @@ src/
     TabBar.tsx            底部 Tab 栏
 assets/                   图标与启动图
 scripts/
-  build-apk.bat           命令行打 release APK
+  build-apk.sh            命令行打 release APK（Linux / macOS / Git Bash）
+  build-apk.bat           命令行打 release APK（Windows）
+  inject-signing.js       往生成的 build.gradle 里注入 release 签名配置
   link-node-modules.bat   把 node_modules 移到短路径并联接回来（解决 260 字符限制）
   patch-sdk-ninja.bat     给 SDK 的 ninja.exe 打长路径补丁
   longpath-manifest.xml   上面那个脚本用的 manifest
