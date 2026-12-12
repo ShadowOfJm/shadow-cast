@@ -17,6 +17,20 @@ const CREATE_CARDS_TABLE = `
   )
 `;
 
+/**
+ * 设置表：键值对，目前只存「所在城市」（日光弧线要用经纬度）。
+ *
+ * 新建表而不是给 cards 加列：设置是全局的、和单张卡片无关，塞进 cards
+ * 会让每张卡片都冗余存一遍城市。`IF NOT EXISTS` 让迁移天然幂等——
+ * 老库第一次跑到这里就建表，新库也一样，不需要版本号。
+ */
+const CREATE_SETTINGS_TABLE = `
+  CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  )
+`;
+
 type Database = ReturnType<typeof openDatabaseSync>;
 
 interface CardRow {
@@ -40,7 +54,11 @@ export function initDb(): void {
 function getDatabase(): Database {
   if (database) return database;
   database = openDatabaseSync(DB_NAME);
+  // 两张表都在这里建，而不是等第一次用到才建：
+  // `saveCard` 之外的读路径（比如设置页读城市、卡片读日出日落）可能在
+  // 一次写操作都没发生过的全新安装上先跑，那时表还不存在就会直接抛错。
   database.execSync(CREATE_CARDS_TABLE);
+  database.execSync(CREATE_SETTINGS_TABLE);
   return database;
 }
 
@@ -162,4 +180,39 @@ export function clearAll(): Card[] {
     }
   });
   return cards;
+}
+
+/**
+ * 读一条设置。不存在返回 null。
+ *
+ * 返回 null 而不是空串：调用方要靠它区分「没设置过」和「设置成了空值」——
+ * 日光弧线在没有城市时必须整条不渲染，空串当城市 id 会去查表查不到，
+ * 但显式的 null 让这条判断写在类型上，不依赖下游的巧合。
+ */
+export function getSetting(key: string): string | null {
+  const db = getDatabase();
+  const stmt = db.prepareSync('SELECT value FROM settings WHERE key = ?');
+  try {
+    const result = stmt.executeSync<{ value: string }>([key]);
+    const row = result.getFirstSync();
+    return row ? row.value : null;
+  } finally {
+    stmt.finalizeSync();
+  }
+}
+
+/**
+ * 写一条设置（存在则覆盖）。
+ *
+ * 用 `INSERT OR REPLACE` 而不是先删后插：两条语句之间崩溃会留下「设置没了」
+ * 的状态，而设置页切城市是个高频动作。单条语句天然原子。
+ */
+export function setSetting(key: string, value: string): void {
+  const db = getDatabase();
+  const stmt = db.prepareSync('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)');
+  try {
+    stmt.executeSync([key, value]);
+  } finally {
+    stmt.finalizeSync();
+  }
 }

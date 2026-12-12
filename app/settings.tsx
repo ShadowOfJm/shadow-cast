@@ -1,7 +1,11 @@
 import { Alert, Pressable, ScrollView, Text, View } from 'react-native'
 import { StyleSheet } from 'react-native'
+import { useCallback, useState } from 'react'
 import Constants from 'expo-constants'
 import { clearAllWithPhotos } from '../src/cardService'
+import { getSetting, setSetting } from '../src/database'
+import { CITIES, getCity } from '../src/lib/cities'
+import { CITY_SETTING_KEY } from '../src/hooks/useSunTimes'
 import { TabBar } from '../src/components/TabBar'
 import { useTabBarPadding } from '../src/hooks/useTabBarPadding'
 import { colors, fontSize, radius, shadow, spacing } from '../src/theme'
@@ -9,6 +13,17 @@ import { colors, fontSize, radius, shadow, spacing } from '../src/theme'
 export default function SettingsScreen() {
   const version = Constants.expoConfig?.version ?? '1.2.0'
   const bottomPadding = useTabBarPadding()
+  // 城市用 state 而不是每次渲染都读库：设置页会重渲染（改状态、弹窗），
+  // 每渲染一次就同步查一次 SQLite 没必要。初始值用惰性初始化读一次。
+  const [cityId, setCityId] = useState<string>(() => getSetting(CITY_SETTING_KEY) ?? '')
+  const city = getCity(cityId)
+
+  const onSelectCity = useCallback((next: string) => {
+    // 先落库再改 state：写失败（磁盘满之类）时界面不会显示一个其实没存住的城市，
+    // 用户下次进详情页才发现弧线没变化会更困惑。
+    setSetting(CITY_SETTING_KEY, next)
+    setCityId(next)
+  }, [])
 
   const onClear = () => {
     Alert.alert('清空全部数据', '将删除所有卡片及其本地照片文件，且不可恢复', [
@@ -42,6 +57,38 @@ export default function SettingsScreen() {
             <Text style={styles.rowLabel}>数据存储</Text>
             <Text style={styles.rowValue}>仅本机</Text>
           </View>
+        </View>
+
+        {/*
+          所在城市：只用于算日出日落（卡片上的日光弧线）。
+          不做定位：产品约束是不发网络请求、不额外要权限，而且卡片记的是
+          「用户觉得自己在哪」，手动选比 GPS 更符合意图（出差时也可能想按家里算）。
+          没选城市时弧线整条不渲染，所以这里给一句说明，让用户知道为什么卡片上没那条线。
+        */}
+        <Text style={styles.groupTitle}>所在城市</Text>
+        <View style={styles.group}>
+          <View style={[styles.row, styles.rowDivided]}>
+            <Text style={styles.rowLabel}>当前</Text>
+            <Text style={styles.rowValue}>{city ? city.name : '未选择'}</Text>
+          </View>
+          <View style={styles.cityWrap}>
+            {CITIES.map((item) => {
+              const active = item.id === cityId
+              return (
+                <Pressable
+                  key={item.id}
+                  style={[styles.cityChip, active && styles.cityChipActive]}
+                  onPress={() => onSelectCity(item.id)}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: active }}
+                  accessibilityLabel={`城市 ${item.name}`}
+                >
+                  <Text style={[styles.cityChipText, active && styles.cityChipTextActive]}>{item.name}</Text>
+                </Pressable>
+              )
+            })}
+          </View>
+          <Text style={styles.cityHint}>用于计算卡片上的日出日落弧线，不影响其他内容。</Text>
         </View>
 
         <Text style={styles.groupTitle}>危险操作</Text>
@@ -136,6 +183,40 @@ const styles = StyleSheet.create({
     color: colors.danger,
     fontSize: fontSize.lg,
     fontWeight: '600',
+  },
+  /** 城市胶囊的容器。31 个城市自动换行，和 ChipRow 同一套观感但间距更紧 */
+  cityWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    paddingTop: spacing.md,
+    paddingBottom: spacing.sm,
+  },
+  cityChip: {
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.xs + 2,
+    borderRadius: radius.lg,
+    borderWidth: 1,
+    borderColor: colors.border,
+    marginRight: spacing.sm,
+    marginBottom: spacing.sm,
+  },
+  cityChipActive: {
+    backgroundColor: colors.ink,
+    borderColor: colors.ink,
+  },
+  cityChipText: {
+    color: colors.ink,
+    fontSize: fontSize.sm,
+  },
+  cityChipTextActive: {
+    color: colors.onInk,
+  },
+  /** 说明文案压在胶囊下方，解释这条设置的作用范围 */
+  cityHint: {
+    fontSize: fontSize.xs,
+    color: colors.muted,
+    lineHeight: 18,
+    paddingBottom: spacing.md,
   },
   privacy: {
     fontSize: fontSize.xs,

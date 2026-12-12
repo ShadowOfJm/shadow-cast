@@ -5,6 +5,7 @@ import { toLocalDateString } from '../lib/date'
 import { WEATHERS } from '../lib/weather'
 import type { TemplateName } from '../types'
 import { colors, fontSize, radius, spacing } from '../theme'
+import { useSunTimes } from '../hooks/useSunTimes'
 import { Calendar } from './Calendar'
 import { CardView } from './CardView'
 import { ChipRow } from './ChipRow'
@@ -77,6 +78,10 @@ export function CardForm(props: CardFormProps) {
     return new Date(Number(parts[1]), Number(parts[2]) - 1, 1)
   })
   const [busy, setBusy] = useState(false)
+
+  // 弧线的日出日落跟着表单里选的日期走（不是「今天」）：用户在日历上翻到
+  // 上个月补记一张卡片时，弧线该是那一天的日照长度。
+  const { sunTimes, now } = useSunTimes(date)
 
   const onChangeMonth = useCallback((m: Date) => setCalMonth(m), [])
   const onSelectDate = useCallback((d: string) => setDate(d), [])
@@ -163,6 +168,8 @@ export function CardForm(props: CardFormProps) {
           template={template}
           photos={photos}
           width={previewWidth}
+          sunTimes={sunTimes}
+          now={now}
         />
       </View>
       <PressableScale style={styles.saveBtn} onPress={handleSubmit} accessibilityLabel={submitLabel}>

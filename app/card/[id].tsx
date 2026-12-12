@@ -10,6 +10,7 @@ import { getCard } from '../../src/database'
 import { deleteCardWithPhotos } from '../../src/cardService'
 import { CardView } from '../../src/components/CardView'
 import { PressableScale } from '../../src/components/PressableScale'
+import { useSunTimes } from '../../src/hooks/useSunTimes'
 import { colors, fontSize, radius, spacing } from '../../src/theme'
 import type { Card } from '../../src/types'
 
@@ -62,6 +63,11 @@ export default function CardDetailScreen() {
   }, [ready])
 
   const onExportReadyChange = useCallback((value: boolean) => setImagesReady(value), [])
+
+  // 日出日落只算一次，预览与导出副本共用同一份结果和同一个 now：
+  // 两处各自调 Date.now() 会让太阳点错开，同一张卡片的两张图不该有差异。
+  // 卡片还没读出来时传空串，parseDisplayDate 会返回 null，弧线整条不渲染。
+  const { sunTimes, now } = useSunTimes(card?.date ?? '')
 
   const captureCard = async (): Promise<string> => {
     const view = exportRef.current
@@ -165,6 +171,8 @@ export default function CardDetailScreen() {
             template={card.template}
             photos={card.photoPaths}
             width={cardWidth}
+            sunTimes={sunTimes}
+            now={now}
           />
         </View>
         {busy || !ready ? (
@@ -218,6 +226,8 @@ export default function CardDetailScreen() {
           template={card.template}
           photos={card.photoPaths}
           width={exportWidthDp}
+          sunTimes={sunTimes}
+          now={now}
           onReadyChange={onExportReadyChange}
         />
       </View>
