@@ -5,6 +5,8 @@ import { getTemplate } from '../templates';
 import { Image, StyleSheet, Text, View } from 'react-native';
 import { colors, fontSize, lineHeight, radius, shadow, spacing } from '../theme';
 import { CAPTION_MAX_LINES, fitCaption } from '../lib/captionLayout';
+import { formatDisplayDate, parseDisplayDate } from '../lib/date';
+import { formatWeather } from '../lib/weather';
 
 export interface CardViewProps {
   date: string;
@@ -86,7 +88,12 @@ export function CardView(props: CardViewProps): JSX.Element {
     rowOffsets.push(cursor);
     cursor += row.count;
   }
-  const meta = [weather, mood, location]
+  const dateParts = parseDisplayDate(date);
+  // 解析不了时用它兜底显示（原样返回入参）。
+  const displayDate = formatDisplayDate(date);
+  // 天气带图标，心情本身已经带 emoji，地点是纯文本。
+  // 空项先过滤再拼，避免出现「 ·  · 北京」这种空段。
+  const meta = [formatWeather(weather), mood, location]
     .filter((item) => item.length > 0)
     .join('  ·  ');
   // 短句按实际可用宽度算行数，避免 80 字被固定 3 行吃掉。
@@ -161,7 +168,19 @@ export function CardView(props: CardViewProps): JSX.Element {
         </View>
       )}
       <View style={styles.textArea}>
-        <Text style={[styles.date, { color: theme.textColor }]}>{date}</Text>
+        {dateParts ? (
+          // 年小字、月日大字，同一行靠基线对齐：
+          // 完整中文日期（「2026 年 12 月 12 日」）比原来的 `2026-12-12` 长了近一半，
+          // 全用 xl 字号在 320dp 卡片上会顶到边。把「年」压成副行字号既保住了
+          // 规定的完整格式，又不会让日期块比改动前更高（行高仍由 xl 决定）。
+          <View style={styles.dateRow}>
+            <Text style={[styles.dateYear, { color: theme.subColor }]}>{dateParts.year}</Text>
+            <Text style={[styles.date, { color: theme.textColor }]}>{dateParts.monthDay}</Text>
+          </View>
+        ) : displayDate.length > 0 ? (
+          // 老数据或格式被改坏时原样显示：宁可排版难看，也不能让卡片少一块信息。
+          <Text style={[styles.date, { color: theme.textColor }]}>{displayDate}</Text>
+        ) : null}
         {meta.length > 0 && (
           <Text style={[styles.meta, { color: theme.subColor }]}>{meta}</Text>
         )}
@@ -226,6 +245,21 @@ const styles = StyleSheet.create({
   },
   textArea: {
     marginTop: spacing.md,
+  },
+  /**
+   * 年 + 月日同行。用 alignItems:'baseline' 让两个不同字号坐在同一条基线上，
+   * 视觉上是一个整体而不是两段错开的文字。
+   */
+  dateRow: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+  },
+  /** 「2026 年」用小字压在月日左侧，行高不参与排版所以不会撑高日期块 */
+  dateYear: {
+    fontSize: fontSize.sm,
+    lineHeight: lineHeight.sm,
+    fontWeight: '600',
+    marginRight: spacing.xs,
   },
   date: {
     fontSize: fontSize.xl,

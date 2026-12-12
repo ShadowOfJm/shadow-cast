@@ -5,7 +5,7 @@ import { StyleSheet } from 'react-native'
 import { captureRef } from 'react-native-view-shot'
 import * as MediaLibrary from 'expo-media-library/legacy'
 import * as Sharing from 'expo-sharing'
-import { router, useLocalSearchParams } from 'expo-router'
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router'
 import { getCard } from '../../src/database'
 import { deleteCardWithPhotos } from '../../src/cardService'
 import { CardView } from '../../src/components/CardView'
@@ -40,10 +40,15 @@ export default function CardDetailScreen() {
   const exportWidthDp = EXPORT_WIDTH / PixelRatio.get()
   const ready = imagesReady && exportLaidOut
 
-  useEffect(() => {
-    setCard(getCard(id))
-    setLoading(false)
-  }, [id])
+  // 用 useFocusEffect 而不是 useEffect：从编辑页返回时详情页不会重新挂载，
+  // 只在挂载时读一次库会一直显示编辑前的旧内容。
+  // 依赖数组里只有 id，回调本身用 useCallback 固定，不会造成反复读库的循环。
+  useFocusEffect(
+    useCallback(() => {
+      setCard(getCard(id))
+      setLoading(false)
+    }, [id])
+  )
 
   // 就绪门控的兜底：正常情况下 onLoad/onLayout 都会回调，这个计时器会被清掉。
   // 只有回调没来时才用到——宁可极端情况下截到空白，也不能让按钮永久禁用、整页点不动。
@@ -101,6 +106,11 @@ export default function CardDetailScreen() {
     } finally {
       setBusy(null)
     }
+  }
+
+  const onEdit = () => {
+    if (!card) return
+    router.push(`/edit/${card.id}`)
   }
 
   const onDelete = () => {
@@ -171,6 +181,12 @@ export default function CardDetailScreen() {
             </PressableScale>
             <PressableScale style={styles.secondaryBtn} onPress={onShare} accessibilityLabel="分享卡片">
               <Text style={styles.secondaryText}>分享卡片</Text>
+            </PressableScale>
+            {/* 编辑入口：与「分享卡片」同为次要按钮，放在导出动作之后、
+                删除之前——用户最常见的路径是先导出，改错字是次要操作，
+                但绝不能和删除按钮挨在一起，避免误触。 */}
+            <PressableScale style={styles.secondaryBtn} onPress={onEdit} accessibilityLabel="编辑卡片">
+              <Text style={styles.secondaryText}>编辑卡片</Text>
             </PressableScale>
           </>
         )}
