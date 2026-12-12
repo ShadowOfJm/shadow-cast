@@ -10,6 +10,7 @@ import { formatWeather, getWeatherGradient, weatherGradientBands } from '../lib/
 import { buildSunArc } from '../lib/arc';
 import type { SunTimes } from '../lib/sun';
 import { sunProgress } from '../lib/sun';
+import { PHOTO_GAP, cellWidth, photoLayout } from '../lib/photoLayout';
 
 export interface CardViewProps {
   date: string;
@@ -42,7 +43,6 @@ export interface CardViewProps {
 
 const DEFAULT_CARD_WIDTH = 320;
 const CARD_PADDING = 12;
-const PHOTO_GAP = 4;
 const MAX_PHOTOS = 5;
 
 /**
@@ -72,15 +72,6 @@ const CAPTION_FONT_STEPS = [
   { fontSize: fontSize.sm, lineHeight: lineHeight.sm },
 ] as const;
 
-interface PhotoRow {
-  count: number;
-  height: number;
-}
-
-function cellWidth(contentWidth: number, columns: number): number {
-  return (contentWidth - PHOTO_GAP * (columns - 1)) / columns;
-}
-
 /**
  * 把「日出日落 + 当前时刻 + 卡片宽度」合成一条弧线的几何数据。
  *
@@ -100,34 +91,6 @@ function sunArcFor(
     progress,
     isDaytime,
   });
-}
-
-/**
- * 版式随可用宽度和照片数量推导，不查固定高度表。
- * 5 张时上排 2 张大图、下排 3 张小图，避免每张都缩到 90dp 左右。
- */
-function photoLayout(count: number, contentWidth: number): PhotoRow[] {
-  if (count <= 0) return [];
-  if (count === 1) {
-    return [{ count: 1, height: Math.round(contentWidth * 0.72) }];
-  }
-  if (count === 2) {
-    return [{ count: 2, height: Math.round(cellWidth(contentWidth, 2) * 0.95) }];
-  }
-  if (count === 3) {
-    return [{ count: 3, height: Math.round(cellWidth(contentWidth, 3) * 1.12) }];
-  }
-  if (count === 4) {
-    const height = Math.round(cellWidth(contentWidth, 2) * 0.78);
-    return [
-      { count: 2, height },
-      { count: 2, height },
-    ];
-  }
-  return [
-    { count: 2, height: Math.round(cellWidth(contentWidth, 2) * 0.78) },
-    { count: 3, height: Math.round(cellWidth(contentWidth, 3) * 1.08) },
-  ];
 }
 
 export function CardView(props: CardViewProps): JSX.Element {

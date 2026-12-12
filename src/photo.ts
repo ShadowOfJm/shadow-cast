@@ -2,12 +2,16 @@ import { Image } from 'react-native'
 import { Directory, File, Paths } from 'expo-file-system'
 import * as ImageManipulator from 'expo-image-manipulator'
 import * as ImagePicker from 'expo-image-picker'
+// 缩略图路径的推导是纯字符串逻辑，抽到零依赖的 lib 里是为了能被 vitest 直接测
+// （本文件依赖 react-native，node 环境下加载不了）。这里转出，保持公开 API 不变。
+import { THUMB_SUFFIX, getThumbnailPath } from './lib/photoPath'
+
+export { getThumbnailPath }
 
 const PHOTOS_DIR_NAME = 'photos'
 const MAX_EDGE = 1600
 /** 列表缩略图长边。history 的格子是 64dp，256px 在 3x 屏上还有余量。 */
 const THUMB_MAX_EDGE = 256
-const THUMB_SUFFIX = '.thumb.jpg'
 /** 同时解码的图片数量上限。1600px 位图很占内存，低端机并发太高会 OOM。 */
 const IMPORT_CONCURRENCY = 2
 /**
@@ -105,24 +109,6 @@ function computeThumbSize(width: number, height: number): { width: number; heigh
     width: Math.max(1, Math.round(width * scale)),
     height: Math.max(1, Math.round(height * scale)),
   }
-}
-
-/**
- * 从原图路径推导缩略图路径：同目录下把扩展名换成 `.thumb.jpg`。
- * `file:///…/1733-abc.jpg` → `file:///…/1733-abc.thumb.jpg`
- * 纯字符串推导，不碰文件系统，可以在渲染里直接调用。
- * 已经是缩略图路径时原样返回（幂等），避免被重复调用时叠出 `.thumb.thumb.jpg`。
- */
-export function getThumbnailPath(originalPath: string): string {
-  if (originalPath.endsWith(THUMB_SUFFIX)) {
-    return originalPath
-  }
-  const slash = originalPath.lastIndexOf('/')
-  const dot = originalPath.lastIndexOf('.')
-  if (dot > slash) {
-    return `${originalPath.slice(0, dot)}${THUMB_SUFFIX}`
-  }
-  return `${originalPath}${THUMB_SUFFIX}`
 }
 
 /**
