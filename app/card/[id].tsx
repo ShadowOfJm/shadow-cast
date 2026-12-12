@@ -6,8 +6,8 @@ import { captureRef } from 'react-native-view-shot'
 import * as MediaLibrary from 'expo-media-library/legacy'
 import * as Sharing from 'expo-sharing'
 import { router, useLocalSearchParams } from 'expo-router'
-import { deleteCard, getCard } from '../../src/database'
-import { removePhotos } from '../../src/photo'
+import { getCard } from '../../src/database'
+import { deleteCardWithPhotos } from '../../src/cardService'
 import { CardView } from '../../src/components/CardView'
 import { PressableScale } from '../../src/components/PressableScale'
 import { colors, fontSize, radius, spacing } from '../../src/theme'
@@ -105,9 +105,11 @@ export default function CardDetailScreen() {
 
   const onDelete = () => {
     if (!card) return
+    // 文案不再承诺「删掉 N 张照片」：导入去重之后同一张照片可能被别的卡片共用，
+    // 只有没人再引用时文件才会真的被删。写成固定张数会让用户以为照片没了。
     const photoNote =
       card.photoPaths.length > 0
-        ? `同时删除 ${card.photoPaths.length} 张本地照片文件，删除后无法恢复。`
+        ? '不再被其他卡片使用的照片会一并删除，删除后无法恢复。'
         : '删除后无法恢复。'
     Alert.alert('删除卡片', photoNote, [
       { text: '取消' },
@@ -115,8 +117,7 @@ export default function CardDetailScreen() {
         text: '删除',
         style: 'destructive',
         onPress: async () => {
-          const c = deleteCard(card.id)
-          if (c) await removePhotos(c.photoPaths)
+          await deleteCardWithPhotos(card.id)
           router.replace('history')
         },
       },

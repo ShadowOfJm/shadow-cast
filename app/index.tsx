@@ -2,7 +2,8 @@ import { useCallback, useState } from 'react'
 import { Alert, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native'
 import { router } from 'expo-router'
 import { saveCard } from '../src/database'
-import { importPhotos, pickImages, removePhoto } from '../src/photo'
+import { importPhotos, pickImages } from '../src/photo'
+import { removePhotoIfUnreferenced } from '../src/cardService'
 import { makeId } from '../src/lib/id'
 import { toLocalDateString } from '../src/lib/date'
 import { useTabBarPadding } from '../src/hooks/useTabBarPadding'
@@ -54,8 +55,19 @@ export default function IndexScreen() {
     // 它已经逐张容错：坏图跳过、返回成功那批，这里不用再包 try。
     const added = await importPhotos(uris)
     if (added.length > 0) {
-      // 函数式更新：即使等待期间已有照片写入，也不会覆盖
-      setPhotos((prev) => [...prev, ...added])
+      // 函数式更新：即使等待期间已有照片写入，也不会覆盖。
+      // 按路径去重：去重导入命中已有文件时会返回同一个路径，如果这张图
+      // 之前已经加进本卡片（分两批选到同一张），直接 push 会让照片数组里
+      // 出现两条相同路径——预览里两张一模一样的图，React key 也会重复。
+      setPhotos((prev) => {
+        const merged = [...prev]
+        for (const path of added) {
+          if (!merged.includes(path) && merged.length < MAX_PHOTOS) {
+            merged.push(path)
+          }
+        }
+        return merged
+      })
     } else if (uris.length > 0) {
       Alert.alert('导入失败', '所选照片无法读取，请换几张试试')
     }
@@ -63,7 +75,8 @@ export default function IndexScreen() {
 
   // 只用函数式更新、不读 photos，空依赖安全
   const onRemovePhoto = useCallback(async (path: string) => {
-    await removePhoto(path)
+    // 导入去重后这张文件可能正被某张已保存的卡片用着，不能直接删。
+    await removePhotoIfUnreferenced(path)
     setPhotos((prev) => prev.filter((p) => p !== path))
   }, [])
 

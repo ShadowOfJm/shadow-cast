@@ -1,12 +1,24 @@
-import { useEffect, useRef } from 'react'
+import { useEffect } from 'react'
 import { StatusBar } from 'expo-status-bar'
 import { Stack } from 'expo-router'
 import { initDb } from '../src/database'
+import { sweepOrphanPhotos } from '../src/cardService'
+import { markPhotosReady } from '../src/photo'
 
 export default function RootLayoutNav() {
-  const ref = useRef<unknown>(null)
+  // 启动顺序：建库 → 清扫孤儿照片 → 放开照片目录的写入。
+  //
+  // 不拿 ready state 卡住 <Stack> 的渲染：清扫只是磁盘回收，卡首帧会让每次冷启动
+  // 都白屏一下，得不偿失。真正的竞态只发生在「导入正在往 photos/ 写文件」和
+  // 「清扫正在删没被引用的文件」之间，所以门控放在写入口本身——
+  // `importPhoto()` 会 `await whenPhotosReady()`，清扫没结束时它自己等。
+  // 这样首帧立刻可见，用户点「添加照片」也不会被删掉刚选的照片。
   useEffect(() => {
     initDb()
+    // 清扫是纯磁盘回收：失败（目录不存在、文件被系统占用）只意味着这次少回收几个文件，
+    // 绝不能让它抛出来影响 App 启动。markPhotosReady() 放在 finally 里，
+    // 保证任何路径下导入都不会被门控卡到兜底超时。
+    void sweepOrphanPhotos().finally(() => markPhotosReady())
   }, [])
   return (
     <>

@@ -1,8 +1,7 @@
 import { Alert, Pressable, ScrollView, Text, View } from 'react-native'
 import { StyleSheet } from 'react-native'
 import Constants from 'expo-constants'
-import { clearAll } from '../src/database'
-import { clearPhotosDir } from '../src/photo'
+import { clearAllWithPhotos } from '../src/cardService'
 import { TabBar } from '../src/components/TabBar'
 import { useTabBarPadding } from '../src/hooks/useTabBarPadding'
 import { colors, fontSize, radius, shadow, spacing } from '../src/theme'
@@ -18,8 +17,7 @@ export default function SettingsScreen() {
         text: '清空',
         style: 'destructive',
         onPress: async () => {
-          await clearAll()
-          await clearPhotosDir()
+          await clearAllWithPhotos()
           Alert.alert('已清空')
         },
       },

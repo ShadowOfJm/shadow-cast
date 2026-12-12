@@ -3,8 +3,9 @@ import { Alert, FlatList, Image, Pressable, Text, View } from 'react-native'
 import { StyleSheet } from 'react-native'
 import { router } from 'expo-router'
 import { MaterialCommunityIcons } from '@expo/vector-icons'
-import { deleteCard, listCards } from '../src/database'
-import { getDisplayPhotoPath, removePhotos } from '../src/photo'
+import { listCards } from '../src/database'
+import { deleteCardWithPhotos } from '../src/cardService'
+import { getDisplayPhotoPath } from '../src/photo'
 import { getTemplate } from '../src/templates'
 import { TabBar } from '../src/components/TabBar'
 import { PressableScale } from '../src/components/PressableScale'
@@ -21,9 +22,10 @@ export default function HistoryScreen() {
   }, [])
 
   const onDelete = (card: Card) => {
+    // 同详情页：去重后照片可能被别的卡片共用，不能按张数承诺一定删文件。
     const photoNote =
       card.photoPaths.length > 0
-        ? `同时删除 ${card.photoPaths.length} 张本地照片文件，删除后无法恢复。`
+        ? '不再被其他卡片使用的照片会一并删除，删除后无法恢复。'
         : '删除后无法恢复。'
     Alert.alert('删除卡片', photoNote, [
       { text: '取消' },
@@ -31,8 +33,7 @@ export default function HistoryScreen() {
         text: '删除',
         style: 'destructive',
         onPress: async () => {
-          const c = deleteCard(card.id)
-          if (c) await removePhotos(c.photoPaths)
+          await deleteCardWithPhotos(card.id)
           setCards(listCards())
         },
       },
