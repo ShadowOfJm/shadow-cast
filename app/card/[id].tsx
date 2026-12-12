@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ElementRef } from 'react'
 import { ActivityIndicator, Alert, PixelRatio, Pressable, ScrollView, Text, useWindowDimensions, View } from 'react-native'
 import { StyleSheet } from 'react-native'
@@ -14,41 +14,57 @@ import { colors, fontSize, radius, spacing } from '../../src/theme'
 import type { Card } from '../../src/types'
 
 const EXPORT_WIDTH = 1080
+/**
+ * 就绪门控的兜底时长。正常情况下 onLoad 几百毫秒内就到，计时器会被清掉、不生效；
+ * 只有 onLoad/onError 都没回调、或导出副本没触发 onLayout 时才会用到，
+ * 避免整页按钮被永久锁死（宁可在极端情况下截到空白，也不能让用户没法操作）。
+ * 留 8 秒是为了低端机上 5 张 1600px 图也来得及解码完。
+ */
+const READY_TIMEOUT_MS = 8000
 
 export default function CardDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>()
   const [card, setCard] = useState<Card | null>(null)
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState<'save' | 'share' | null>(null)
-  const [cardSize, setCardSize] = useState<{ width: number; height: number } | null>(null)
-  const ref = useRef<ElementRef<typeof View>>(null)
+  // 导出副本的图片是否全部解码 + 是否完成布局，两个条件都满足才允许截图
+  const [imagesReady, setImagesReady] = useState(false)
+  const [exportLaidOut, setExportLaidOut] = useState(false)
+  const exportRef = useRef<ElementRef<typeof View>>(null)
   const { width: windowWidth } = useWindowDimensions()
   const cardWidth = Math.min(windowWidth - spacing.lg * 2, 480)
+  // 按目标像素反算 dp 宽度：原生像素 = dp × 密度，正好等于 EXPORT_WIDTH。
+  // 旧方案在 2x 屏上只有 720px 原生像素，靠 captureRef 的 width 放大到 1080 是插值糊图
+  // （view-shot 内部走 Bitmap.createScaledBitmap(filter=true)）；
+  // 现在换一张按这个宽度渲染的副本，截图不做任何缩放。
+  const exportWidthDp = EXPORT_WIDTH / PixelRatio.get()
+  const ready = imagesReady && exportLaidOut
 
   useEffect(() => {
     setCard(getCard(id))
     setLoading(false)
   }, [id])
 
+  // 就绪门控的兜底：正常情况下 onLoad/onLayout 都会回调，这个计时器会被清掉。
+  // 只有回调没来时才用到——宁可极端情况下截到空白，也不能让按钮永久禁用、整页点不动。
+  useEffect(() => {
+    if (ready) return
+    const timer = setTimeout(() => {
+      setImagesReady(true)
+      setExportLaidOut(true)
+    }, READY_TIMEOUT_MS)
+    return () => clearTimeout(timer)
+  }, [ready])
+
+  const onExportReadyChange = useCallback((value: boolean) => setImagesReady(value), [])
+
   const captureCard = async (): Promise<string> => {
-    const view = ref.current
+    const view = exportRef.current
     if (!view) {
       throw new Error('卡片尚未渲染完成，请稍后重试')
     }
-    // 卡片按 dp 布局，实际像素是 dp × 设备密度。只有原生像素不足 1080 时才放大，
-    // 避免把本来就够清晰的截图再插值一遍。
-    const nativeWidth = cardSize ? Math.round(cardSize.width * PixelRatio.get()) : 0
-    const options =
-      cardSize && nativeWidth < EXPORT_WIDTH
-        ? {
-            format: 'png' as const,
-            quality: 1,
-            result: 'tmpfile' as const,
-            width: EXPORT_WIDTH,
-            height: Math.round((EXPORT_WIDTH * cardSize.height) / cardSize.width),
-          }
-        : { format: 'png' as const, quality: 1, result: 'tmpfile' as const }
-    return captureRef(view, options)
+    // 不传 width/height：导出副本的原生像素已经是 1080，再传一次只会让原生层重采样。
+    return captureRef(view, { format: 'png', quality: 1, result: 'tmpfile' })
   }
 
   const onSave = async () => {
@@ -124,14 +140,57 @@ export default function CardDetailScreen() {
   }
 
   return (
-    <ScrollView contentContainerStyle={styles.content}>
+    <View style={styles.root}>
+      <ScrollView contentContainerStyle={styles.content}>
+        {/* 显式给宽度并居中：ScrollView 的 content 默认 alignItems:'stretch'，
+            宽屏上这层会被拉得比卡片宽，卡片就贴左、右边留白。 */}
+        <View style={[styles.previewWrap, { width: cardWidth }]}>
+          <CardView
+            date={card.date}
+            weather={card.weather}
+            mood={card.mood}
+            location={card.location}
+            caption={card.caption}
+            template={card.template}
+            photos={card.photoPaths}
+            width={cardWidth}
+          />
+        </View>
+        {busy || !ready ? (
+          <View style={styles.exportingBar}>
+            <ActivityIndicator />
+            <Text style={styles.exportingText}>
+              {busy === 'share' ? '正在准备分享…' : busy === 'save' ? '正在导出…' : '正在准备图片…'}
+            </Text>
+          </View>
+        ) : (
+          <>
+            <PressableScale style={styles.primaryBtn} onPress={onSave} accessibilityLabel="保存到相册">
+              <Text style={styles.primaryText}>保存到相册</Text>
+            </PressableScale>
+            <PressableScale style={styles.secondaryBtn} onPress={onShare} accessibilityLabel="分享卡片">
+              <Text style={styles.secondaryText}>分享卡片</Text>
+            </PressableScale>
+          </>
+        )}
+        <Pressable
+          style={[styles.deleteBtn, busy ? styles.deleteBtnDisabled : null]}
+          onPress={onDelete}
+          disabled={busy !== null}
+        >
+          <Text style={styles.deleteText}>删除卡片</Text>
+        </Pressable>
+      </ScrollView>
+
+      {/* 导出副本：挪到视口外但仍然真实渲染，截的永远是这张。
+          不能用 display:'none' 或 opacity:0 —— Android 上那两种会截出空白图。
+          collapsable={false} 防止这层被原生层当成无用容器优化掉。 */}
       <View
-        ref={ref}
+        ref={exportRef}
         collapsable={false}
-        onLayout={(e) => {
-          const { width, height } = e.nativeEvent.layout
-          if (width > 0 && height > 0) setCardSize({ width, height })
-        }}
+        pointerEvents="none"
+        style={[styles.exportCopy, { width: exportWidthDp }]}
+        onLayout={() => setExportLaidOut(true)}
       >
         <CardView
           date={card.date}
@@ -141,41 +200,30 @@ export default function CardDetailScreen() {
           caption={card.caption}
           template={card.template}
           photos={card.photoPaths}
-          width={cardWidth}
+          width={exportWidthDp}
+          onReadyChange={onExportReadyChange}
         />
       </View>
-      {busy ? (
-        <View style={styles.exportingBar}>
-          <ActivityIndicator />
-          <Text style={styles.exportingText}>
-            {busy === 'share' ? '正在准备分享…' : '正在导出…'}
-          </Text>
-        </View>
-      ) : (
-        <>
-          <PressableScale style={styles.primaryBtn} onPress={onSave} accessibilityLabel="保存到相册">
-            <Text style={styles.primaryText}>保存到相册</Text>
-          </PressableScale>
-          <PressableScale style={styles.secondaryBtn} onPress={onShare} accessibilityLabel="分享卡片">
-            <Text style={styles.secondaryText}>分享卡片</Text>
-          </PressableScale>
-        </>
-      )}
-      <Pressable
-        style={[styles.deleteBtn, busy ? styles.deleteBtnDisabled : null]}
-        onPress={onDelete}
-        disabled={busy !== null}
-      >
-        <Text style={styles.deleteText}>删除卡片</Text>
-      </Pressable>
-    </ScrollView>
+    </View>
   )
 }
 
 const styles = StyleSheet.create({
+  root: {
+    flex: 1,
+  },
   content: {
     padding: spacing.lg,
     paddingBottom: spacing.xxl,
+  },
+  previewWrap: {
+    alignSelf: 'center',
+  },
+  exportCopy: {
+    position: 'absolute',
+    // 挪出屏幕即可，不需要（也不能）隐藏：位置在布局里真实存在才能被截图。
+    left: -9999,
+    top: 0,
   },
   center: {
     flex: 1,

@@ -1,8 +1,10 @@
 import type { JSX } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { TemplateName } from '../types';
 import { getTemplate } from '../templates';
 import { Image, StyleSheet, Text, View } from 'react-native';
-import { colors, fontSize, radius, shadow, spacing } from '../theme';
+import { colors, fontSize, lineHeight, radius, shadow, spacing } from '../theme';
+import { CAPTION_MAX_LINES, fitCaption } from '../lib/captionLayout';
 
 export interface CardViewProps {
   date: string;
@@ -13,12 +15,26 @@ export interface CardViewProps {
   template: TemplateName;
   photos: string[];
   width?: number;
+  /**
+   * 导出前要确认图片已解码，否则 captureRef 截到的是空白框。
+   * 只有传了这个回调的调用方（详情页）才会计数，预览页不传就没有额外开销。
+   */
+  onReadyChange?: (ready: boolean) => void;
 }
 
 const DEFAULT_CARD_WIDTH = 320;
 const CARD_PADDING = 12;
 const PHOTO_GAP = 4;
 const MAX_PHOTOS = 5;
+
+/**
+ * 短句字号档位：先按正文字号排，排不下才降一档。
+ * 下限锁在 fontSize.sm，再小就影响可读性，不如让行数多一行。
+ */
+const CAPTION_FONT_STEPS = [
+  { fontSize: fontSize.md, lineHeight: lineHeight.md },
+  { fontSize: fontSize.sm, lineHeight: lineHeight.sm },
+] as const;
 
 interface PhotoRow {
   count: number;
@@ -58,7 +74,7 @@ function photoLayout(count: number, contentWidth: number): PhotoRow[] {
 }
 
 export function CardView(props: CardViewProps): JSX.Element {
-  const { date, weather, mood, location, caption, template, photos } = props;
+  const { date, weather, mood, location, caption, template, photos, onReadyChange } = props;
   const width = props.width ?? DEFAULT_CARD_WIDTH;
   const theme = getTemplate(template);
   const list = photos.slice(0, MAX_PHOTOS);
@@ -73,6 +89,37 @@ export function CardView(props: CardViewProps): JSX.Element {
   const meta = [weather, mood, location]
     .filter((item) => item.length > 0)
     .join('  ·  ');
+  // 短句按实际可用宽度算行数，避免 80 字被固定 3 行吃掉。
+  const captionFit = fitCaption(caption, contentWidth, CAPTION_FONT_STEPS, CAPTION_MAX_LINES);
+
+  // 已解码的图片数。用 ref 累计：onLoad 每张都触发，走 state 会让卡片多渲染几次。
+  const loadedCount = useRef(0);
+  // 用 state 只承载「全部就绪」这一个布尔，翻一次就稳定，不会反复重渲染。
+  const [imagesReady, setImagesReady] = useState(list.length === 0);
+  // 换照片后要重新计：同一实例只改宽度（导出副本）时 URI 没变，不会再触发 onLoad，
+  // 所以重置只能由内容指纹驱动。
+  const photoKey = list.join('|');
+  useEffect(() => {
+    loadedCount.current = 0;
+    // 没有照片时视为已就绪，导出按钮不该被永久禁用。
+    setImagesReady(list.length === 0);
+    // photoKey 就是 list 的内容指纹，依赖它比依赖数组引用更可靠
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [photoKey]);
+
+  const onImageLoaded = useCallback(() => {
+    loadedCount.current += 1;
+    // 只在该批照片全部解码后翻成 true：早翻会截到空白框。
+    if (loadedCount.current >= list.length) {
+      setImagesReady(true);
+    }
+  }, [list.length]);
+
+  // 在 effect 里回调而不是在 onLoad 里直接调：父组件传内联箭头函数时也不会
+  // 因为闭包过期而漏报，且同一份就绪状态只会通知一次。
+  useEffect(() => {
+    onReadyChange?.(imagesReady);
+  }, [imagesReady, onReadyChange]);
 
   return (
     <View
@@ -98,7 +145,14 @@ export function CardView(props: CardViewProps): JSX.Element {
                       theme.photoFrame ? styles.photoFrame : null,
                     ]}
                   >
-                    <Image source={{ uri: path }} style={styles.image} resizeMode="cover" />
+                    <Image
+                      source={{ uri: path }}
+                      style={styles.image}
+                      resizeMode="cover"
+                      onLoad={onImageLoaded}
+                      // 解码失败也要计数，否则一张坏图会让导出按钮永久禁用
+                      onError={onImageLoaded}
+                    />
                   </View>
                 ))}
               </View>
@@ -111,7 +165,17 @@ export function CardView(props: CardViewProps): JSX.Element {
         {meta.length > 0 && (
           <Text style={[styles.meta, { color: theme.subColor }]}>{meta}</Text>
         )}
-        <Text style={[styles.caption, { color: theme.textColor }]} numberOfLines={3}>
+        <Text
+          style={[
+            styles.caption,
+            {
+              color: theme.textColor,
+              fontSize: captionFit.fontSize,
+              lineHeight: captionFit.lineHeight,
+            },
+          ]}
+          numberOfLines={captionFit.numberOfLines}
+        >
           {caption}
         </Text>
       </View>
@@ -166,16 +230,15 @@ const styles = StyleSheet.create({
   date: {
     fontSize: fontSize.xl,
     fontWeight: '700',
-    lineHeight: 28,
+    lineHeight: lineHeight.xl,
   },
   meta: {
     fontSize: fontSize.sm,
-    lineHeight: 20,
+    lineHeight: lineHeight.sm,
     marginTop: spacing.xs,
   },
+  /** 字号与行高由 fitCaption 逐条覆盖，这里只留不随内容变化的样式 */
   caption: {
-    fontSize: fontSize.md,
-    lineHeight: 23,
     marginTop: spacing.sm,
   },
 });

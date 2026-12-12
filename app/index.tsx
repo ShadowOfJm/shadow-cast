@@ -2,7 +2,7 @@ import { useCallback, useState } from 'react'
 import { Alert, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native'
 import { router } from 'expo-router'
 import { saveCard } from '../src/database'
-import { importPhoto, pickImages, removePhoto } from '../src/photo'
+import { importPhotos, pickImages, removePhoto } from '../src/photo'
 import { makeId } from '../src/lib/id'
 import { toLocalDateString } from '../src/lib/date'
 import { useTabBarPadding } from '../src/hooks/useTabBarPadding'
@@ -50,14 +50,9 @@ export default function IndexScreen() {
   const onAddPhotos = useCallback(async () => {
     if (photos.length >= MAX_PHOTOS) return
     const uris = await pickImages(MAX_PHOTOS - photos.length)
-    const added: string[] = []
-    for (const uri of uris) {
-      try {
-        added.push(await importPhoto(uri))
-      } catch {
-        // 单张坏图跳过，不中断整批导入
-      }
-    }
+    // 并发导入（上限 2）比逐张 await 快得多，低端机的内存上限由 importPhotos 自己控制。
+    // 它已经逐张容错：坏图跳过、返回成功那批，这里不用再包 try。
+    const added = await importPhotos(uris)
     if (added.length > 0) {
       // 函数式更新：即使等待期间已有照片写入，也不会覆盖
       setPhotos((prev) => [...prev, ...added])
@@ -108,8 +103,11 @@ export default function IndexScreen() {
           onChangeText={setCaption} multiline maxLength={80} />
         <TemplatePicker value={template} onChange={onTemplateChange} />
         <SectionTitle>预览</SectionTitle>
-        <CardView date={selectedDate} weather={weather} mood={mood} location={location} caption={caption}
-          template={template} photos={photos} width={cardWidth} />
+        {/* 卡片宽度被 480 上限锁住，宽屏上比内容区窄，不加居中会贴左 */}
+        <View style={styles.previewWrap}>
+          <CardView date={selectedDate} weather={weather} mood={mood} location={location} caption={caption}
+            template={template} photos={photos} width={cardWidth} />
+        </View>
         <PressableScale style={styles.saveBtn} onPress={onSave} accessibilityLabel="保存卡片">
           <Text style={styles.saveText}>保存卡片</Text>
         </PressableScale>
@@ -133,6 +131,7 @@ const styles = StyleSheet.create({
     color: colors.ink,
   },
   captionInput: { minHeight: 72 },
+  previewWrap: { alignSelf: 'center' },
   saveBtn: {
     backgroundColor: colors.ink,
     borderRadius: radius.md,

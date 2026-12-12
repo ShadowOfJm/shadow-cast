@@ -51,6 +51,17 @@ export const fontSize = {
   xl: 22,
 } as const;
 
+/**
+ * 行高与 fontSize 配套。中文正文比字号的 1.4 倍再宽一点才不会挤，
+ * 数值沿用改动前卡片里的实际行高，避免这次只修排版的改动顺手改了观感。
+ * 只列卡片实际用到的三档，新增档位跟着真实需要加。
+ */
+export const lineHeight = {
+  sm: 20,
+  md: 23,
+  xl: 28,
+} as const;
+
 /** 底部标签栏高度，页面 contentContainerStyle 的 paddingBottom 要留出这个 + 安全区 */
 export const TAB_BAR_HEIGHT = 58;
 

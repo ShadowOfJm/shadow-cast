@@ -151,15 +151,23 @@ export async function importPhoto(sourceUri: string): Promise<string> {
 /**
  * 批量导入，并发上限 2。原来 `Promise.all` 会同时解码全部图片，
  * 5 张 1600px 位图的峰值内存很容易把低端机顶穿。
+ *
+ * 逐张容错：某一张失败只跳过它，不中断整批——用户选 5 张，其中 1 张
+ * 是不可读文件时，另外 4 张应该照常入库。返回值只含成功的路径，
+ * 且保持传入顺序（并发完成顺序是不确定的，按完成顺序 push 会让照片乱序）。
  */
 export async function importPhotos(sourceUris: string[]): Promise<string[]> {
-  const results: string[] = new Array<string>(sourceUris.length)
+  const results: (string | null)[] = new Array<string | null>(sourceUris.length).fill(null)
   let cursor = 0
   const run = async (): Promise<void> => {
     while (cursor < sourceUris.length) {
       const index = cursor
       cursor += 1
-      results[index] = await importPhoto(sourceUris[index])
+      try {
+        results[index] = await importPhoto(sourceUris[index])
+      } catch {
+        // 单张坏图跳过，保留 null 占位，最后统一过滤
+      }
     }
   }
   const workers: Promise<void>[] = []
@@ -168,7 +176,7 @@ export async function importPhotos(sourceUris: string[]): Promise<string[]> {
     workers.push(run())
   }
   await Promise.all(workers)
-  return results
+  return results.filter((item): item is string => item !== null)
 }
 
 export async function removePhoto(storedPath: string): Promise<void> {
