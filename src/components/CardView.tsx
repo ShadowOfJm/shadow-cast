@@ -293,13 +293,16 @@ export function CardView(props: CardViewProps): JSX.Element {
         )}
         <View style={styles.textArea}>
           {dateParts ? (
-            // 年小字、月日大字，同一行靠基线对齐：
+            // 年小字、月日大字、星期小字，同一行靠基线对齐：
             // 完整中文日期（「2026 年 12 月 12 日」）比原来的 `2026-12-12` 长了近一半，
-            // 全用 xl 字号在 320dp 卡片上会顶到边。把「年」压成副行字号既保住了
+            // 全用 xl 字号在 320dp 卡片上会顶到边。把「年」和「星期」压成副行字号既保住了
             // 规定的完整格式，又不会让日期块比改动前更高（行高仍由 xl 决定）。
+            // 星期放右侧而不是另起一行：另起一行会把 meta 和短句整体往下推，
+            // 卡片高度随日期格式变化，导出 PNG 的版式就不稳了。
             <View style={styles.dateRow}>
               <Text style={[styles.dateYear, { color: theme.subColor }]}>{dateParts.year}</Text>
               <Text style={[styles.date, { color: theme.textColor }]}>{dateParts.monthDay}</Text>
+              <Text style={[styles.dateWeekday, { color: theme.subColor }]}>{dateParts.weekdayShort}</Text>
             </View>
           ) : displayDate.length > 0 ? (
             // 老数据或格式被改坏时原样显示：宁可排版难看，也不能让卡片少一块信息。
@@ -430,6 +433,18 @@ const styles = StyleSheet.create({
     lineHeight: lineHeight.sm,
     fontWeight: '600',
     marginRight: spacing.xs,
+  },
+  /**
+   * 「周六」挂在月日右侧，是 dateYear 的镜像：同为小字，让整行成为「小 大 小」的对称结构。
+   * 不另起一行，否则卡片高度会随日期格式变化，导出 PNG 的版式不稳定。
+   * 320dp 卡片 contentWidth 296；按 captionLayout 的估算口径（ASCII 0.6 倍字号、其余满宽）
+   * 这一行约 222dp（年 52 + 月日 136 + 星期 26 + 两处间隙 8），余量 74dp，不会溢出。
+   */
+  dateWeekday: {
+    fontSize: fontSize.sm,
+    lineHeight: lineHeight.sm,
+    fontWeight: '600',
+    marginLeft: spacing.xs,
   },
   date: {
     fontSize: fontSize.xl,

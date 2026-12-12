@@ -21,21 +21,38 @@ export function toLocalDateString(d: Date): string {
 }
 
 /**
- * 卡片上展示用的日期拆成两段。
+ * 卡片上展示用的日期拆成几段。
  *
  * 拆开是因为「2026 年 12 月 12 日」在 320dp 的卡片上按原来的 xl 字号排一行会顶到
- * 卡片边缘：完整中文日期比原来的 `2026-12-12` 长了将近一半。拆成「年」+「月日」
- * 两段后，年可以压成小字副行，月日仍然用大字，版式不溢出且主次分明。
+ * 卡片边缘：完整中文日期比原来的 `2026-12-12` 长了将近一半。拆成「年」+「月日」+「星期」
+ * 三段后，年和星期压成小字副行、月日仍用大字，版式不溢出且主次分明。
  */
 export interface DisplayDateParts {
   /** 如 `2026 年` */
   year: string
   /** 如 `12 月 12 日` */
   monthDay: string
+  /** 如 `周六`。卡片日期行右侧的小字用它 */
+  weekdayShort: string
+  /** 如 `星期六`。历史页列表用长格式，和卡片的紧凑格式区分开 */
+  weekdayLong: string
 }
 
 const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/
 const ISO_MONTH_RE = /^(\d{4})-(\d{2})$/
+
+/**
+ * 星期文案手写映射，**不用** `toLocaleDateString('zh-CN', { weekday: 'short' })`。
+ *
+ * 三个原因：一是它依赖运行时的 ICU 数据，node 与 Hermes 的 ICU 裁剪程度不同，
+ * 同一份代码在 vitest 里和真机上可能给出不同的文案（甚至退回英文 `Sat`）；
+ * 二是它只能拿到「短/长」两种档位，想同时要「周六」和「星期六」得调两次；
+ * 三是手写数组能被单测逐项断言，不依赖运行环境的语言包。
+ *
+ * 下标与 `Date.getDay()` 对齐：0 是周日。
+ */
+const WEEKDAY_SHORT = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'] as const
+const WEEKDAY_LONG = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'] as const
 
 /**
  * 解析 `YYYY-MM-DD`，非法输入返回 null。
@@ -43,6 +60,10 @@ const ISO_MONTH_RE = /^(\d{4})-(\d{2})$/
  * 只做正则还不够：`2026-02-30` 能过正则也能过 1~31 的范围检查。所以再用
  * Date 回写一次——不存在的日子回写后字段会漂移（2 月 30 日变成 3 月 2 日），
  * 靠这个把假日期挡掉。
+ *
+ * 星期直接从这个已经构造好的 Date 上取 `getDay()`，不重新 `new Date(...)` 一遍：
+ * 回写校验已经保证这个 Date 的年月日与入参一致，同一个实例取星期既省一次构造，
+ * 也避免两处构造口径不一致（比如一处漏了 `month - 1`）时悄悄算错。
  */
 export function parseDisplayDate(date: string): DisplayDateParts | null {
   const match = ISO_DATE_RE.exec(date.trim())
@@ -55,18 +76,37 @@ export function parseDisplayDate(date: string): DisplayDateParts | null {
   if (probe.getFullYear() !== year || probe.getMonth() !== month - 1 || probe.getDate() !== day) {
     return null
   }
-  return { year: `${match[1]} 年`, monthDay: `${month} 月 ${day} 日` }
+  const weekday = probe.getDay()
+  return {
+    year: `${match[1]} 年`,
+    monthDay: `${month} 月 ${day} 日`,
+    weekdayShort: WEEKDAY_SHORT[weekday],
+    weekdayLong: WEEKDAY_LONG[weekday],
+  }
 }
 
 /**
- * `2026-12-12` → `2026 年 12 月 12 日`。
+ * 把 `YYYY-MM-DD` 格式化成中文日期。两种用途，两种密度：
+ *
+ * - `'card'`：`12 月 12 日 · 周六`。卡片和导出的 PNG 用，省掉年份（卡片版式里
+ *   年份是旁边的小字，由调用方自己拼），星期用「周六」这种紧凑写法。
+ * - `'list'`：`2026 年 12 月 12 日 星期六`。历史页列表用，脱离卡片上下文后
+ *   年份不能省，星期也写全，方便扫读。
+ *
+ * 月日沿用现有 `parseDisplayDate` 的空格风格（`12 月 12 日`）而不是文档示例里
+ * 没空格的 `12月12日`：卡片的「年小字 + 月日大字」版式已经按带空格的版本调好了，
+ * 改成无空格会让大字部分窄一截、和上方的照片边缘对不齐。
  *
  * 解析失败（空串、老数据格式、库里被手改过）时原样返回入参：
  * 一条坏数据不该让卡片或历史页白屏，宁可显示得难看。
  */
-export function formatDisplayDate(date: string): string {
+export function formatDisplayDate(date: string, style: 'card' | 'list' = 'card'): string {
   const parts = parseDisplayDate(date)
-  return parts ? `${parts.year} ${parts.monthDay}` : date.trim()
+  if (!parts) return date.trim()
+  if (style === 'list') {
+    return `${parts.year} ${parts.monthDay} ${parts.weekdayLong}`
+  }
+  return `${parts.monthDay} · ${parts.weekdayShort}`
 }
 
 /**

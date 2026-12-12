@@ -6,7 +6,8 @@ import { listCards } from '../src/database'
 import { deleteCardWithPhotos } from '../src/cardService'
 import { getDisplayPhotoPath } from '../src/photo'
 import { getTemplate } from '../src/templates'
-import { formatMonthLabel } from '../src/lib/date'
+import { formatDisplayDate, formatMonthLabel } from '../src/lib/date'
+import { formatWeather } from '../src/lib/weather'
 import { TabBar } from '../src/components/TabBar'
 import { PressableScale } from '../src/components/PressableScale'
 import { useTabBarPadding } from '../src/hooks/useTabBarPadding'
@@ -92,63 +93,82 @@ export default function HistoryScreen() {
             <Text style={styles.sectionTitle}>{section.title}</Text>
           </View>
         )}
-        renderItem={({ item }) => (
-          <View style={styles.card}>
-            <View style={styles.rowWrap}>
-              <PressableScale
-                style={styles.row}
-                activeScale={0.985}
-                accessibilityLabel={`${item.date} 的卡片`}
-                onPress={() => router.push(`/card/${item.id}`)}
-              >
-                <View style={styles.thumbBox}>
-                  <View style={styles.thumbClip}>
-                    {item.photoPaths[0] ? (
-                      <Image
-                        source={{ uri: getDisplayPhotoPath(item.photoPaths[0]) }}
-                        style={styles.thumb}
-                        resizeMode="cover"
-                      />
-                    ) : (
-                      <View style={styles.thumbPlaceholder} />
+        renderItem={({ item }) => {
+          // 日期与天气各算一次，避免同一个纯函数在 JSX 里被调两遍（天气还要判空）。
+          const displayDate = formatDisplayDate(item.date, 'list')
+          const displayWeather = formatWeather(item.weather)
+          return (
+            <View style={styles.card}>
+              <View style={styles.rowWrap}>
+                <PressableScale
+                  style={styles.row}
+                  activeScale={0.985}
+                  // 无障碍文案跟着可见日期走：可见文本已经是中文日期，
+                  // 读屏再念 ISO 串会让人以为这是两个不同的字段。
+                  accessibilityLabel={`${displayDate} 的卡片`}
+                  onPress={() => router.push(`/card/${item.id}`)}
+                >
+                  <View style={styles.thumbBox}>
+                    <View style={styles.thumbClip}>
+                      {item.photoPaths[0] ? (
+                        <Image
+                          source={{ uri: getDisplayPhotoPath(item.photoPaths[0]) }}
+                          style={styles.thumb}
+                          resizeMode="cover"
+                        />
+                      ) : (
+                        <View style={styles.thumbPlaceholder} />
+                      )}
+                    </View>
+                    {item.photoPaths.length > 0 && (
+                      <View style={styles.photoCount}>
+                        <Text style={styles.photoCountText}>{item.photoPaths.length}</Text>
+                      </View>
                     )}
                   </View>
-                  {item.photoPaths.length > 0 && (
-                    <View style={styles.photoCount}>
-                      <Text style={styles.photoCountText}>{item.photoPaths.length}</Text>
+                  <View style={styles.info}>
+                    {/* 日期用列表样式（带完整年份和「星期六」），与卡片、导出 PNG 保持同一套
+                        中文格式。分组标题虽然已经写了「2026 年 12 月」，这里仍保留完整日期：
+                        三处格式一致是验收项，而且列表会滚动、吸顶标题离开视野后就只剩条目
+                        自己，省掉年份反而要靠记忆。宽度不够时按 tail 省略，绝不允许折行——
+                        折行会把下面的短句挤下去，条目高度跟着内容变化。 */}
+                    <Text style={styles.date} numberOfLines={1} ellipsizeMode="tail">
+                      {displayDate}
+                    </Text>
+                    {/* 天气单独一行，与卡片 meta 行同一套「图标 + 中文」文案。
+                        不并进日期行：日期已经是满宽的长文本，再拼天气必然挤掉星期。 */}
+                    {displayWeather.length > 0 && (
+                      <Text style={styles.weather} numberOfLines={1}>
+                        {displayWeather}
+                      </Text>
+                    )}
+                    <Text style={styles.caption} numberOfLines={2}>
+                      {item.caption}
+                    </Text>
+                    <View style={styles.templatePill}>
+                      <Text style={styles.templateLabel}>{getTemplate(item.template).label}</Text>
                     </View>
-                  )}
-                </View>
-                <View style={styles.info}>
-                  {/* 条目里保留紧凑的 ISO 日期：分组标题已经写了「2026 年 12 月」，
-                      条目再排一遍完整中文日期既重复，小屏上还会换行 */}
-                  <Text style={styles.date}>{item.date}</Text>
-                  <Text style={styles.caption} numberOfLines={2}>
-                    {item.caption}
-                  </Text>
-                  <View style={styles.templatePill}>
-                    <Text style={styles.templateLabel}>{getTemplate(item.template).label}</Text>
                   </View>
-                </View>
-              </PressableScale>
+                </PressableScale>
+              </View>
+              <Pressable
+                style={styles.deleteBtn}
+                onPress={() => onDelete(item)}
+                accessibilityRole="button"
+                accessibilityLabel="删除卡片"
+                hitSlop={8}
+              >
+                {({ pressed }) => (
+                  <MaterialCommunityIcons
+                    name="trash-can-outline"
+                    size={20}
+                    color={pressed ? colors.danger : colors.muted}
+                  />
+                )}
+              </Pressable>
             </View>
-            <Pressable
-              style={styles.deleteBtn}
-              onPress={() => onDelete(item)}
-              accessibilityRole="button"
-              accessibilityLabel="删除卡片"
-              hitSlop={8}
-            >
-              {({ pressed }) => (
-                <MaterialCommunityIcons
-                  name="trash-can-outline"
-                  size={20}
-                  color={pressed ? colors.danger : colors.muted}
-                />
-              )}
-            </Pressable>
-          </View>
-        )}
+          )
+        }}
         ListEmptyComponent={
           <View style={styles.empty}>
             <MaterialCommunityIcons name="image-multiple-outline" size={48} color={colors.border} />
@@ -254,10 +274,22 @@ const styles = StyleSheet.create({
     marginLeft: spacing.md,
     justifyContent: 'center',
   },
+  /**
+   * 列表日期。字号从 md 降到 sm：中文完整日期带星期（`2026 年 12 月 12 日 星期六`）
+   * 比原来的 ISO 串（`2026-12-12`）长一倍多，md 字号在 360dp 手机上已经贴到条目右边界，
+   * 系统字体放大后会折行、把短句挤下去。降一档后靠 fontWeight/颜色与下面的短句区分层次，
+   * 信息量优先于字号。
+   */
   date: {
-    fontSize: fontSize.md,
+    fontSize: fontSize.sm,
     fontWeight: '700',
     color: colors.ink,
+  },
+  /** 天气单独一行，比日期再小一档、用 muted：它是日期的注脚，不该和日期抢注意力 */
+  weather: {
+    fontSize: fontSize.xs,
+    color: colors.muted,
+    marginTop: spacing.xs,
   },
   caption: {
     fontSize: fontSize.sm,
