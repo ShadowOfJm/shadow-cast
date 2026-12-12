@@ -2,7 +2,7 @@
 
 > 把一天的照片、天气、心情和地点，合成一张"影子卡片"。
 
-**Shadow Cast** 是一个纯本地、无后端的手机 App：选一个日期，挑最多 5 张照片，写下天气、心情、地点和一句话，挑一款模板（极简白 / 暗色 / 拍立得），App 会实时合成一张"影子卡片"。照片只存在手机本地，可以一键导出 PNG 存进系统相册。
+**Shadow Cast** 是一个纯本地、无后端的手机 App：选一个日期，挑最多 5 张照片，写下天气、心情、地点和一句话，挑一款模板（极简白 / 暗色 / 拍立得），App 会实时合成一张"影子卡片"。照片只存在手机本地，可以一键保存 PNG 到相册，或直接调起系统分享发给别人。
 
 > **No backend. No cloud. No tracking.** 所有照片与文字都留在你的手机里。
 
@@ -21,8 +21,9 @@
 ## 功能
 
 - **新建卡片** — 选日期（默认今天）→ 选照片（0~5 张，自动压缩，最长边 1600px）→ 填天气 / 心情 / 地点（可选）/ 一句短句 → 选模板 → 实时预览 → 保存
-- **导出 PNG** — 整卡截图保存到系统相册（卡片包含日期、天气、心情、地点、短句与照片拼贴）
-- **历史页** — 按日期倒序展示卡片缩略图，支持查看、删除（同时删除本地照片文件）、重新导出
+- **保存到相册** — 整卡按 1080px 宽截图保存到系统相册（卡片包含日期、天气、心情、地点、短句与照片拼贴）
+- **分享卡片** — 同一张 PNG 直接调起系统分享面板，发微信 / 存云盘 / 传电脑都不必先回相册
+- **历史页** — 按日期倒序展示卡片缩略图，支持查看、删除（删除前提示将一并删除的照片数量，且不可恢复）、重新导出
 - **设置页** — 清空全部数据（同时删除照片目录）、查看版本号
 - **杀掉 App 重开历史仍在** — 元数据存在 SQLite
 
@@ -39,7 +40,7 @@
 - **Expo SDK 58** + **React Native 0.88** + TypeScript（strict）
 - **expo-router** — Stack 路由 + 自定义底部 Tab 栏
 - **expo-image-picker** 选图 / **expo-image-manipulator** 压缩 / **expo-file-system** 本地存储
-- **expo-sqlite** 卡片元数据 / **react-native-view-shot** PNG 导出 / **expo-media-library** 保存相册
+- **expo-sqlite** 卡片元数据 / **react-native-view-shot** PNG 导出 / **expo-media-library** 保存相册 / **expo-sharing** 系统分享
 - 新架构（New Architecture / Fabric）开启，Hermes 引擎
 - 原生 StyleSheet —— 无 Tailwind、无 UI 组件库、无后端、无云同步、无 AI、无登录
 
@@ -54,7 +55,7 @@ npm install
 npx expo start
 ```
 
-用手机上的 [Expo Go](https://expo.dev/go) 扫描终端二维码（同 Wi-Fi；也可以用 Expo Go 的 "Enter URL manually" 输入终端里的 `exp://` 地址）。首次选照片 / 导出 PNG 时按系统弹窗授权即可。
+用手机上的 [Expo Go](https://expo.dev/go) 扫描终端二维码（同 Wi-Fi；也可以用 Expo Go 的 "Enter URL manually" 输入终端里的 `exp://` 地址）。首次选照片 / 保存到相册时按系统弹窗授权即可。
 
 ### 装到手机上（脱离 Expo Go）
 
@@ -97,14 +98,14 @@ app/                      expo-router 路由
   index.tsx               新建卡片
   history.tsx             历史
   settings.tsx            设置
-  card/[id].tsx           卡片详情（导出 PNG / 删除）
+  card/[id].tsx           卡片详情（保存相册 / 分享 / 删除）
 src/
   types.ts                Card 数据模型
   database.ts             SQLite 封装（cards 表）
   photo.ts                选图 / 压缩 / 落盘 / 删除
   templates.ts            三套模板配色
   components/
-    CardView.tsx          卡片渲染（1~5 张照片布局稳定）
+    CardView.tsx          卡片渲染（1~5 张照片版式随宽度自适应）
     TabBar.tsx            底部 Tab 栏
 assets/                   图标与启动图
 scripts/

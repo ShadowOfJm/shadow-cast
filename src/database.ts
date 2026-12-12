@@ -118,40 +118,48 @@ export function listCards(): Card[] {
 
 export function deleteCard(id: string): Card | null {
   const db = getDatabase();
-  const selectStmt = db.prepareSync('SELECT * FROM cards WHERE id = ?');
   let deleted: Card | null = null;
-  try {
-    const result = selectStmt.executeSync<CardRow>([id]);
-    const row = result.getFirstSync();
-    if (row) deleted = rowToCard(row);
-  } finally {
-    selectStmt.finalizeSync();
-  }
-  if (!deleted) return null;
-  const deleteStmt = db.prepareSync('DELETE FROM cards WHERE id = ?');
-  try {
-    deleteStmt.executeSync([id]);
-  } finally {
-    deleteStmt.finalizeSync();
-  }
+  // 读和删必须在同一个事务里：分开两条语句时中途崩溃会留下
+  // 「记录还在但照片文件已被删」或者反过来的不一致状态。
+  db.withTransactionSync(() => {
+    const selectStmt = db.prepareSync('SELECT * FROM cards WHERE id = ?');
+    try {
+      const result = selectStmt.executeSync<CardRow>([id]);
+      const row = result.getFirstSync();
+      if (!row) return;
+      const deleteStmt = db.prepareSync('DELETE FROM cards WHERE id = ?');
+      try {
+        deleteStmt.executeSync([id]);
+      } finally {
+        deleteStmt.finalizeSync();
+      }
+      deleted = rowToCard(row);
+    } finally {
+      selectStmt.finalizeSync();
+    }
+  });
   return deleted;
 }
 
 export function clearAll(): Card[] {
   const db = getDatabase();
-  const selectStmt = db.prepareSync('SELECT * FROM cards ORDER BY date DESC, createdAt DESC');
   let cards: Card[] = [];
-  try {
-    const result = selectStmt.executeSync<CardRow>();
-    cards = result.getAllSync().map(rowToCard);
-  } finally {
-    selectStmt.finalizeSync();
-  }
-  const deleteStmt = db.prepareSync('DELETE FROM cards');
-  try {
-    deleteStmt.executeSync([]);
-  } finally {
-    deleteStmt.finalizeSync();
-  }
+  // 同 deleteCard：读全量和清空必须在同一事务里，否则中途崩溃会返回
+  // 一份「已经不存在」的卡片列表给调用方，让它去删根本没删掉的照片。
+  db.withTransactionSync(() => {
+    const selectStmt = db.prepareSync('SELECT * FROM cards ORDER BY date DESC, createdAt DESC');
+    try {
+      const result = selectStmt.executeSync<CardRow>();
+      cards = result.getAllSync().map(rowToCard);
+    } finally {
+      selectStmt.finalizeSync();
+    }
+    const deleteStmt = db.prepareSync('DELETE FROM cards');
+    try {
+      deleteStmt.executeSync([]);
+    } finally {
+      deleteStmt.finalizeSync();
+    }
+  });
   return cards;
 }

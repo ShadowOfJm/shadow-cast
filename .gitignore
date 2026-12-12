@@ -16,6 +16,11 @@ ios/
 # Scratch files (temp downloads, scratch dirs) - never commit
 .tmp-*
 .tmp/
+.npm-cache/
+.acl-recovery/
+
+# 本机专用的构建脚本（硬编码本地路径，不通用）
+build.sh
 
 # macOS
 .DS_Store

@@ -1,8 +1,10 @@
 import type { ComponentProps, JSX } from 'react'
 import { MaterialCommunityIcons } from '@expo/vector-icons'
 import { router } from 'expo-router'
-import { Pressable, Text, View } from 'react-native'
-import { StyleSheet } from 'react-native'
+import { StyleSheet, Text, View } from 'react-native'
+import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import { PressableScale } from './PressableScale'
+import { TAB_BAR_HEIGHT, colors, fontSize } from '../theme'
 
 export type TabKey = 'index' | 'history' | 'settings'
 
@@ -23,26 +25,38 @@ const TABS: TabDef[] = [
 ]
 
 export function TabBar({ activeKey }: { activeKey: TabKey }): JSX.Element {
+  const insets = useSafeAreaInsets()
+
   return (
-    <View style={styles.tabBar}>
+    <View
+      style={[
+        styles.tabBar,
+        // 标签栏背景一直铺到屏幕底边，再用手势条高度做内边距把图标和文字顶上去。
+        // 只改 bottom 会让标签栏浮在手势条上方，底下露出页面底色的一条缝。
+        { height: TAB_BAR_HEIGHT + insets.bottom, paddingBottom: insets.bottom },
+      ]}
+    >
       {TABS.map((tab) => {
         const active = tab.key === activeKey
         return (
-          <Pressable
-            key={tab.key}
-            style={styles.tab}
-            onPress={() => {
-              if (tab.key !== activeKey) router.replace(tab.path)
-            }}
-          >
-            <MaterialCommunityIcons
-              name={active ? tab.solidName : tab.outlineName}
-              size={22}
-              color={active ? '#14141f' : '#9a9aa8'}
-              style={active ? styles.iconActive : null}
-            />
-            <Text style={[styles.label, active && styles.labelActive]}>{tab.label}</Text>
-          </Pressable>
+          <View key={tab.key} style={styles.tabSlot}>
+            <PressableScale
+              onPress={() => {
+                if (tab.key !== activeKey) router.replace(tab.path)
+              }}
+              activeScale={0.92}
+              style={styles.tabContent}
+              accessibilityLabel={tab.label}
+            >
+              <MaterialCommunityIcons
+                name={active ? tab.solidName : tab.outlineName}
+                size={22}
+                color={active ? colors.ink : colors.muted}
+              />
+              <View style={[styles.indicator, active && styles.indicatorActive]} />
+              <Text style={[styles.label, active && styles.labelActive]}>{tab.label}</Text>
+            </PressableScale>
+          </View>
         )
       })}
     </View>
@@ -55,28 +69,37 @@ const styles = StyleSheet.create({
     bottom: 0,
     left: 0,
     right: 0,
-    height: 58,
     flexDirection: 'row',
-    backgroundColor: '#fff',
+    backgroundColor: colors.surface,
     borderTopWidth: 1,
-    borderColor: '#e5e5ea',
+    borderColor: colors.border,
   },
-  tab: {
+  tabSlot: {
     flex: 1,
+    justifyContent: 'center',
+  },
+  tabContent: {
     alignItems: 'center',
     justifyContent: 'center',
-    flexDirection: 'column',
   },
-  iconActive: {
-    fontWeight: '700',
+  /** 选中指示条：未选中时透明，占位不变以免切换时文字跳动 */
+  indicator: {
+    width: 16,
+    height: 2,
+    borderRadius: 1,
+    marginTop: 1,
+    backgroundColor: 'transparent',
+  },
+  indicatorActive: {
+    backgroundColor: colors.ink,
   },
   label: {
-    marginTop: 2,
-    fontSize: 11,
-    color: '#9a9aa8',
+    marginTop: 1,
+    fontSize: fontSize.xs,
+    color: colors.muted,
   },
   labelActive: {
-    color: '#14141f',
+    color: colors.ink,
     fontWeight: '600',
   },
 })
