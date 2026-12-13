@@ -1,4 +1,4 @@
-import { Alert, Pressable, ScrollView, Text, View } from 'react-native'
+import { Alert, Linking, Pressable, ScrollView, Text, View } from 'react-native'
 import { StyleSheet } from 'react-native'
 import { useCallback, useState } from 'react'
 import Constants from 'expo-constants'
@@ -10,7 +10,15 @@ import { TabBar } from '../src/components/TabBar'
 import { useTabBarPadding } from '../src/hooks/useTabBarPadding'
 import { colors, fontSize, radius, shadow, spacing } from '../src/theme'
 
+/**
+ * 支持项目的落地页。爱发电主页是我（作者）的个人赞助页，
+ * 里面有两档方案（请我喝杯咖啡 / 请我吃顿饭）。
+ */
+const SUPPORT_URL = 'https://afdian.com/a/shadowcast'
+
 export default function SettingsScreen() {
+  // 不写死兜底版本号：写死的话，每次 bump 都会在设置页留下一个假版本，
+  // 用户报问题时说不清到底装的哪一版。取不到就如实显示「未知」。
   const version = Constants.expoConfig?.version ?? '未知'
   const bottomPadding = useTabBarPadding()
   // 城市用 state 而不是每次渲染都读库：设置页会重渲染（改状态、弹窗），
@@ -37,6 +45,24 @@ export default function SettingsScreen() {
         },
       },
     ])
+  }
+
+  /**
+   * 打开支持页面。
+   * Linking 打不开时（设备没装浏览器、或被系统拦了）不能静默失败，
+   * 提示用户手动打开链接，否则他只会觉得「点了没反应」。
+   */
+  const openSupportPage = async () => {
+    try {
+      const ok = await Linking.canOpenURL(SUPPORT_URL)
+      if (!ok) {
+        Alert.alert('无法打开', `请手动访问：${SUPPORT_URL}`)
+        return
+      }
+      await Linking.openURL(SUPPORT_URL)
+    } catch {
+      Alert.alert('无法打开', `请手动访问：${SUPPORT_URL}`)
+    }
   }
 
   return (
@@ -89,6 +115,22 @@ export default function SettingsScreen() {
             })}
           </View>
           <Text style={styles.cityHint}>用于计算卡片上的日出日落弧线，不影响其他内容。</Text>
+        </View>
+
+        <Text style={styles.groupTitle}>支持项目</Text>
+        <View style={styles.group}>
+          <Pressable
+            style={({ pressed }) => [styles.row, styles.rowDivided, pressed && styles.rowPressed]}
+            onPress={() => openSupportPage()}
+            accessibilityRole="link"
+            accessibilityLabel="前往爱发电支持页面"
+          >
+            <Text style={styles.rowLabel}>爱发电</Text>
+            <Text style={styles.rowValue}>请我喝杯咖啡 ›</Text>
+          </Pressable>
+          <Text style={styles.supportHint}>
+            Shadow Cast 是开源软件，免费、无广告、无内购。如果它帮到了你，一杯咖啡就是最大的支持。
+          </Text>
         </View>
 
         <Text style={styles.groupTitle}>危险操作</Text>
@@ -158,6 +200,10 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderColor: colors.border,
   },
+  /** 支持项目入口的按压态：和城市胶囊一致，用浅底表示可点 */
+  rowPressed: {
+    backgroundColor: colors.canvas,
+  },
   rowLabel: {
     fontSize: fontSize.md,
     color: colors.ink,
@@ -213,6 +259,13 @@ const styles = StyleSheet.create({
   },
   /** 说明文案压在胶囊下方，解释这条设置的作用范围 */
   cityHint: {
+    fontSize: fontSize.xs,
+    color: colors.muted,
+    lineHeight: 18,
+    paddingBottom: spacing.md,
+  },
+  /** 支持项目分组下的说明文案 */
+  supportHint: {
     fontSize: fontSize.xs,
     color: colors.muted,
     lineHeight: 18,

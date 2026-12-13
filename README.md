@@ -166,7 +166,7 @@ src/
     SectionTitle.tsx      小节标题
     PressableScale.tsx    按下缩放反馈
     TabBar.tsx            底部 Tab 栏
-assets/                   图标与启动图
+assets/                   图标与启动图；donate/ 下是 README 用的收款码
 vitest.config.ts          测试配置（node 环境，只收 src/**/*.test.ts）
 scripts/
   build-apk.sh            命令行打 release APK（Linux / macOS / Git Bash）
@@ -188,6 +188,7 @@ scripts/
 - 卡片元数据（日期、天气、心情、地点、短句、模板、照片路径）存于 SQLite（`shadow-cast.db`）
 - **本应用不包含任何网络上传逻辑**：没有后端、没有云同步、没有分析 SDK。照片与文字从不离开你的手机，导出 PNG 只写入系统相册
 - 清空数据会删除 SQLite 全部记录与 `photos/` 目录，**不可恢复**
+- **升级不会丢数据**：覆盖安装（从 Release 页下新版直接装）只替换 App 本体，`files/` 下的数据库与照片原地保留。会丢数据的情况只有两种 —— 主动卸载，以及签名变化导致的「必须卸载才能装」。
 
 ## 发版约定
 
@@ -218,6 +219,29 @@ Android 拒绝安装 versionCode 不比旧包大的 APK（`INSTALL_FAILED_VERSIO
 - [ ] 更多模板（胶片 / 杂志风）与自定义配色
 - [ ] 年度影子卡片合集（本地导出长图）
 - [ ] Widget / 快捷指令直出当日卡片
+
+## 支持项目
+
+Shadow Cast 是开源软件（MIT），**免费、无广告、无内购**，也没有任何后端和付费墙。如果你用着顺手，一杯水就是最大的支持：
+
+- **[爱发电 · shadowcast](https://afdian.com/a/shadowcast)** — 请我喝杯水 / 请我吃顿饭
+
+也可以直接扫码：
+
+<table>
+  <tr>
+    <td align="center">
+      <img src="assets/donate/wechat.png" width="240" alt="微信收款码" /><br />
+      <sub>微信</sub>
+    </td>
+    <td align="center">
+      <img src="assets/donate/alipay.jpg" width="240" alt="支付宝收款码" /><br />
+      <sub>支付宝</sub>
+    </td>
+  </tr>
+</table>
+
+赞助完全自愿，不影响任何功能使用；赞助的收入用于维护这个项目和开发新模板。
 
 ## 许可证
 
