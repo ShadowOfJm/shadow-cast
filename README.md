@@ -20,6 +20,27 @@
 >
 > 所以：**不要**给本项目配置 `KEYSTORE_BASE64` 等签名 Secret，也不要换成自己的 keystore。真要换，等价于"让所有现有用户清空一次数据"，必须提前在 Release 说明里讲清楚。
 
+### 升级安装（保住卡片和照片）
+
+**核心只有一句：覆盖安装，不要卸载。** 卸载会把 App 私有目录整个删掉，卡片数据库（`files/SQLite/shadow-cast.db`）和照片（`files/photos/`）当场消失且无法恢复；覆盖安装只替换 App 本体，这两处原地不动。
+
+升级步骤：
+
+1. 打开 [Releases 页](https://github.com/ShadowOfJm/shadow-cast/releases/latest)，下载最新的 `shadow-cast-release.apk`
+2. **直接点击安装**，不要先卸载旧版
+3. 系统提示"是否更新此应用"时，选 **更新 / 安装**
+4. 装完打开 App → 底部「设置」→ 看版本号是否已变成新版（如 `1.2.1`）
+5. 回到「历史」，确认旧卡片和照片都还在
+
+安装过程中如果失败，**不要卸载重装**，先来提 Issue —— 卸载了就真的没法救：
+
+| 报错 | 原因 |
+| --- | --- |
+| `应用未安装` / `INSTALL_FAILED_UPDATE_INCOMPATIBLE` | 手机上现有版本不是从本 Release 页装的（签名不同）。确认旧版来源，或先在设置页记下卡片数量再求助 |
+| `INSTALL_FAILED_VERSION_DOWNGRADE` | 下的包比手机上的旧，回 Release 页确认拿的是最新版 |
+
+覆盖安装能成立的两个前提，都在 CI 里守着：Release 页所有 APK 用同一把固定证书（见上一段），`scripts/check-version.js` 保证 `versionCode` 严格递增。数据库结构变化则由 `src/database.ts` 的 `MIGRATIONS` 在启动时自动升级，老库原样保留。
+
 ## 功能
 
 - **新建卡片** — 选日期（默认今天）→ 选照片（0~5 张，自动压缩，最长边 1600px）→ 填天气 / 心情 / 地点（可选）/ 一句短句 → 选模板 → 实时预览 → 保存
