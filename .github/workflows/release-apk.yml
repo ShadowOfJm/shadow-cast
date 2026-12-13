@@ -18,7 +18,11 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
+      # fetch-depth: 0 —— 下面的版本检查要靠历史 tag 找到上一个发版的 versionCode，
+      # 默认的浅克隆（depth 1、不带 tag）会让它永远找不到，检查形同虚设。
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-node@v4
         with:
@@ -30,6 +34,30 @@ jobs:
 
       - name: Typecheck
         run: npm run typecheck
+
+      # 版本号防呆。Android 要求新包 versionCode 严格大于旧包，否则安装被拒，
+      # 用户只能卸载重装 —— 而卸载会连同 SQLite 与照片一起删掉。
+      # 上一个版本的 versionCode 在这里用 git 取（脚本本身不碰 git，只做纯判断）。
+      - name: Check version
+        run: |
+          previous_tag=$(git describe --tags --abbrev=0 "$GITHUB_SHA~1" 2>/dev/null || true)
+          if [ -n "$previous_tag" ]; then
+            echo "上一个发版 tag: $previous_tag"
+            previous_version_code=$(git show "$previous_tag:app.json" | node -e '
+              let raw = "";
+              process.stdin.on("data", (chunk) => (raw += chunk));
+              process.stdin.on("end", () => {
+                const code = JSON.parse(raw).expo?.android?.versionCode;
+                if (Number.isInteger(code)) process.stdout.write(String(code));
+              });
+            ')
+            if [ -n "$previous_version_code" ]; then
+              export PREVIOUS_VERSION_CODE="$previous_version_code"
+            fi
+          else
+            echo "没有上一个 tag，按首个版本处理"
+          fi
+          node scripts/check-version.js
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4

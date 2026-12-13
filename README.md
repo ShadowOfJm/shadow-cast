@@ -14,9 +14,11 @@
 
 - 传到安卓手机后点击安装，首次需要允许"未知来源"
 - 需要 **Android 7.0 (API 24) 以上**、arm64 架构的设备（2018 年后的手机基本都是）
-- 换手机重装如果提示签名冲突，先卸载旧版
+- 覆盖安装升级**不会**动你的卡片和照片；只有卸载才会清空
 
-> **签名**：Release 由仓库 Secrets 里的自有证书签名。若未配置 `KEYSTORE_BASE64` 等四个 Secret，CI 会退回 Android 通用 debug 证书并打警告 —— 那种包只适合自己测试，不要分发：任何人用同一把公钥签同名包都能覆盖安装。
+> **签名（重要，请勿更改）**：Release 页上所有 APK 一律用**同一把固定证书**签名 —— 即 Android 通用 debug 证书（`CN=Android Debug`，SHA-256 `fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c`）。这不是疏忽，是本项目的既定策略：Android 只允许"同签名"的包覆盖安装，一旦换证书，所有人升级时都会撞上签名冲突，唯一的出路是卸载重装 —— 而卸载会连同本地 SQLite 与 `photos/` 一起删除，数据不可恢复。
+>
+> 所以：**不要**给本项目配置 `KEYSTORE_BASE64` 等签名 Secret，也不要换成自己的 keystore。真要换，等价于"让所有现有用户清空一次数据"，必须提前在 Release 说明里讲清楚。
 
 ## 功能
 
@@ -115,6 +117,8 @@ scripts/build-apk.sh
 > **签名**：本地 `./gradlew assembleRelease` 默认用 Android 通用 debug 证书签名 —— 能装，但任何人用同一把公钥签同名包都能覆盖安装，**不要这样分发**。仓库的 CI 走 `scripts/inject-signing.js`：只要配好四个仓库 Secret（`KEYSTORE_BASE64` / `KEYSTORE_PASSWORD` / `KEY_ALIAS` / `KEY_PASSWORD`），构建时就会把自有证书注入 release 变体；没配则退回 debug 证书并打警告。**keystore 永远不要提交进仓库。**
 >
 > 本项目是开源软件，**默认就用 debug 证书**：Release 页上的 APK 供人体验与二次分发；要上架应用商店，请用你自己的 keystore 重新签名。
+>
+> ⚠️ **但请务必把上面这条和「直接下载安装」里的签名说明一起看**：Release 页上的包一旦换了证书，所有已安装用户都会升级失败，只能卸载重装、数据清空。本仓库的既定策略是**永久冻结在现有 debug 证书**上，所以**不要**配置 `KEYSTORE_BASE64` 等 Secret。自建分发（换自己的包名 / 自己的 keystore）不受此限。
 
 ### 命令行构建踩坑
 
@@ -184,6 +188,28 @@ scripts/
 - 卡片元数据（日期、天气、心情、地点、短句、模板、照片路径）存于 SQLite（`shadow-cast.db`）
 - **本应用不包含任何网络上传逻辑**：没有后端、没有云同步、没有分析 SDK。照片与文字从不离开你的手机，导出 PNG 只写入系统相册
 - 清空数据会删除 SQLite 全部记录与 `photos/` 目录，**不可恢复**
+
+## 发版约定
+
+本项目通过 GitHub Release 分发 APK，没有应用商店的更新通道，所以版本号和数据库结构都得手工守住。两条硬规则：
+
+**1. 每次发版必须同时改三处，`versionCode` 必须严格递增**
+
+| 文件 | 字段 |
+| --- | --- |
+| `app.json` | `expo.version`（语义版本，如 `1.3.0`） |
+| `app.json` | `expo.android.versionCode`（**整数，只能变大**） |
+| `package.json` | `version`（必须与 `expo.version` 相同） |
+
+Android 拒绝安装 versionCode 不比旧包大的 APK（`INSTALL_FAILED_VERSION_DOWNGRADE`），而用户此时只能卸载重装 —— 数据一并清空。CI 里的 `scripts/check-version.js` 会拦下漏改：它比对 `package.json` 与 `app.json` 的版本是否一致，并用上一个 tag 的 versionCode 要求严格递增，任一不过直接失败。
+
+**2. 改表结构必须写迁移**
+
+`src/database.ts` 里的 `SCHEMA_VERSION` 是库结构版本，存在 SQLite 的 `PRAGMA user_version` 里；`MIGRATIONS[i]` 负责把库从版本 `i` 升到 `i+1`，整段跑在一个事务里，失败就整体回滚、下次启动重试。
+
+加列 / 改列 / 建表时：**在 `MIGRATIONS` 末尾追加一步，并把 `SCHEMA_VERSION` 加一**。只改 `CREATE TABLE IF NOT EXISTS` 是无效的 —— 老用户的库已经存在那张表，`IF NOT EXISTS` 会直接跳过，新列永远不出现，查询报 `no such column`，表现就是「更新后历史页打不开、数据好像没了」。
+
+**发版前最后一道人工验证**：在装着旧版、有数据的测试机上覆盖安装新包，确认历史卡片和照片还在。CI 能验签名和版本号，验不了真实数据。
 
 ## 路线图
 

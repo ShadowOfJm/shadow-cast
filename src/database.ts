@@ -3,6 +3,17 @@ import type { Card, TemplateName } from './types';
 
 const DB_NAME = 'shadow-cast.db';
 
+/**
+ * 库结构版本，存在 SQLite 自己的 `PRAGMA user_version` 里（不用额外的表：
+ * 那是 SQLite 给应用留的整数槽位，不占表名、不需要建表语句）。
+ *
+ * **加列 / 改列 / 建表都必须同时把这里 +1，并在 `MIGRATIONS` 末尾追加一步。**
+ * 只在 `CREATE TABLE IF NOT EXISTS` 里改结构是不够的：老用户库里那张表已经
+ * 存在，`IF NOT EXISTS` 直接跳过，新列永远不会出现，查询会报 `no such column`，
+ * 表现成历史页打不开。用户看到「数据没了」往往就是从这里开始的。
+ */
+const SCHEMA_VERSION = 1;
+
 const CREATE_CARDS_TABLE = `
   CREATE TABLE IF NOT EXISTS cards (
     id TEXT PRIMARY KEY,
@@ -21,8 +32,9 @@ const CREATE_CARDS_TABLE = `
  * 设置表：键值对，目前只存「所在城市」（日光弧线要用经纬度）。
  *
  * 新建表而不是给 cards 加列：设置是全局的、和单张卡片无关，塞进 cards
- * 会让每张卡片都冗余存一遍城市。`IF NOT EXISTS` 让迁移天然幂等——
- * 老库第一次跑到这里就建表，新库也一样，不需要版本号。
+ * 会让每张卡片都冗余存一遍城市。`IF NOT EXISTS` 让这一步天然幂等——
+ * 老库第一次跑到这里就建表，新库也一样。它仍然挂在 `MIGRATIONS[0]` 里，
+ * 由 `SCHEMA_VERSION` 统一记版本，将来加表 / 加列都往后追加一步。
  */
 const CREATE_SETTINGS_TABLE = `
   CREATE TABLE IF NOT EXISTS settings (
@@ -47,18 +59,63 @@ interface CardRow {
 
 let database: Database | null = null;
 
+/**
+ * 迁移步骤表：`MIGRATIONS[i]` 把库从版本 i 升到 i+1。
+ *
+ * **只许往后追加，永远不改已有项**——已经发布出去的版本会在用户手机上跑过
+ * 前面这些步骤，回头改历史步骤会让新老库走到不同结构上。
+ * 数组长度必须等于 `SCHEMA_VERSION`，`getDatabase()` 里会断言。
+ */
+const MIGRATIONS: ReadonlyArray<(db: Database) => void> = [
+  // v0 → v1：建 cards / settings 两张表。
+  // 老库的 user_version 是 0（从来没写过），但表已经存在，`IF NOT EXISTS` 会跳过，
+  // 所以这一步对老用户是空转，只会把 user_version 推到 1。
+  (db) => {
+    db.execSync(CREATE_CARDS_TABLE);
+    db.execSync(CREATE_SETTINGS_TABLE);
+  },
+];
+
+/**
+ * 把库升级到 `SCHEMA_VERSION`，已经是最新则直接返回。
+ *
+ * 整个升级过程包在一个事务里：任何一步抛错都整体回滚，`user_version` 不会前进，
+ * 下次启动会从同一个版本重试。反过来若不做事务，半途崩溃会留下
+ * 「结构改了一半但版本号没变」的库，之后每次启动都会在已改过的那一步再抛错。
+ */
+function migrate(db: Database): void {
+  const row = db.getFirstSync<{ user_version: number }>('PRAGMA user_version');
+  const from = row?.user_version ?? 0;
+  if (from >= SCHEMA_VERSION) {
+    return;
+  }
+  db.withTransactionSync(() => {
+    for (let version = from; version < SCHEMA_VERSION; version++) {
+      MIGRATIONS[version](db);
+    }
+    // PRAGMA 不接受绑定参数，只能拼字符串；这里的值来自本文件常量，不是外部输入。
+    db.execSync(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+  });
+}
+
 export function initDb(): void {
   getDatabase();
 }
 
 function getDatabase(): Database {
   if (database) return database;
+  if (MIGRATIONS.length !== SCHEMA_VERSION) {
+    // 开发期错误（加了版本号忘了写步骤，或反过来），宁可当场炸掉也别带着
+    // 半套结构上线——那种库到用户手机上就是「历史页打不开」。
+    throw new Error(
+      `SCHEMA_VERSION (${SCHEMA_VERSION}) 与 MIGRATIONS 长度 (${MIGRATIONS.length}) 不一致`
+    );
+  }
   database = openDatabaseSync(DB_NAME);
-  // 两张表都在这里建，而不是等第一次用到才建：
+  // 建表 / 升级都在这里做，而不是等第一次用到才做：
   // `saveCard` 之外的读路径（比如设置页读城市、卡片读日出日落）可能在
   // 一次写操作都没发生过的全新安装上先跑，那时表还不存在就会直接抛错。
-  database.execSync(CREATE_CARDS_TABLE);
-  database.execSync(CREATE_SETTINGS_TABLE);
+  migrate(database);
   return database;
 }
 

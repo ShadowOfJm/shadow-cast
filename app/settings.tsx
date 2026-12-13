@@ -11,7 +11,7 @@ import { useTabBarPadding } from '../src/hooks/useTabBarPadding'
 import { colors, fontSize, radius, shadow, spacing } from '../src/theme'
 
 export default function SettingsScreen() {
-  const version = Constants.expoConfig?.version ?? '1.2.0'
+  const version = Constants.expoConfig?.version ?? '未知'
   const bottomPadding = useTabBarPadding()
   // 城市用 state 而不是每次渲染都读库：设置页会重渲染（改状态、弹窗），
   // 每渲染一次就同步查一次 SQLite 没必要。初始值用惰性初始化读一次。
