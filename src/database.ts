@@ -1,5 +1,9 @@
 import { openDatabaseSync } from 'expo-sqlite';
 import type { Card, TemplateName } from './types';
+// photoPaths 的解析规则抽到零依赖的 lib 里：它是本次改动的核心安全逻辑
+// （「未知」与「空」必须分得开），而 vitest 跑在 node 环境，
+// `database.ts` 依赖 expo-sqlite 根本加载不了，不抽出来就没法测。
+import { parsePhotoPathsRaw } from './lib/photoPath';
 
 const DB_NAME = 'shadow-cast.db';
 
@@ -119,30 +123,83 @@ function getDatabase(): Database {
   return database;
 }
 
-function parsePhotoPaths(raw: string): string[] {
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (Array.isArray(parsed)) {
-      return parsed.filter((path: unknown): path is string => typeof path === 'string');
-    }
-  } catch {
-    return [];
-  }
-  return [];
+/**
+ * 一行原始数据 + 它的 photoPaths 解析结果。
+ *
+ * `unknownPhotoPaths` 是**安全位**，不是「顺便返回的诊断信息」：
+ * 上层（清扫、体检）必须凭它决定「这个卡片的文件一律不许当孤儿处理」。
+ * 一旦这里退化成「解析失败 = 空数组」，用户就会莫名其妙丢照片。
+ */
+interface ParsedCardRow {
+  card: Card;
+  unknownPhotoPaths: boolean;
 }
 
-function rowToCard(row: CardRow): Card {
+/**
+ * 把一行原始记录转成卡片。
+ *
+ * `Card.photoPaths` 的类型是 `string[]`（`src/types.ts` 不在本次写域内，
+ * 而且改动会波及所有渲染点），所以**未知**在卡片本身上只能表现为 `[]`。
+ * 为了不丢掉「未知」这个信息，转换函数额外返回一个并列的布尔位
+ * （见 `ParsedCardRow`），由调用方一路带到清扫与体检。
+ *
+ * 换句话说：`Card.photoPaths === []` 现在有两种含义——
+ * 「确实没有照片」和「解析失败、不知道」。区分它们靠的是并列的
+ * `unknownPhotoPaths`，不是靠 `photoPaths` 本身。
+ */
+function rowToCard(row: CardRow): ParsedCardRow {
+  const parsed = parsePhotoPathsRaw(row.photoPaths);
+  const unknown = parsed === null;
   return {
-    id: row.id,
-    date: row.date,
-    weather: row.weather,
-    mood: row.mood,
-    location: row.location,
-    caption: row.caption,
-    template: row.template as TemplateName,
-    photoPaths: parsePhotoPaths(row.photoPaths),
-    createdAt: row.createdAt,
+    card: {
+      id: row.id,
+      date: row.date,
+      weather: row.weather,
+      mood: row.mood,
+      location: row.location,
+      caption: row.caption,
+      template: row.template as TemplateName,
+      // 未知时给空数组：类型要求如此。**不要**把它当成「没有照片」——
+      // 同一条记录的 `unknownPhotoPaths` 为 true 时，这个空数组是「不知道」。
+      photoPaths: parsed ?? [],
+      createdAt: row.createdAt,
+    },
+    unknownPhotoPaths: unknown,
   };
+}
+
+/**
+ * 列出全部卡片，并附带「哪些卡片的 photoPaths 是未知」的名单。
+ *
+ * 为什么需要这个内部通道：`Card.photoPaths` 只能是 `string[]`，
+ * 「解析失败」这个事实没法塞进卡片本身；而清扫逻辑**必须**知道它，
+ * 否则就会把一张卡片正在用的照片当成孤儿删掉。
+ *
+ * 为什么不改 `Card` 类型：`src/types.ts` 是别的 agent 的写域，
+ * 而且加一个可选字段会让所有 `Card` 字面量与渲染点都要跟着改，
+ * 收益（把一个布尔位换成两处字段）远小于风险。
+ */
+export function listCardsWithParseIssues(): {
+  cards: Card[];
+  unknownPhotoPathCardIds: string[];
+} {
+  const db = getDatabase();
+  const stmt = db.prepareSync('SELECT * FROM cards ORDER BY date DESC, createdAt DESC');
+  try {
+    const result = stmt.executeSync<CardRow>();
+    const cards: Card[] = [];
+    const unknownPhotoPathCardIds: string[] = [];
+    for (const row of result.getAllSync()) {
+      const parsed = rowToCard(row);
+      cards.push(parsed.card);
+      if (parsed.unknownPhotoPaths) {
+        unknownPhotoPathCardIds.push(parsed.card.id);
+      }
+    }
+    return { cards, unknownPhotoPathCardIds };
+  } finally {
+    stmt.finalizeSync();
+  }
 }
 
 export function saveCard(card: Card): void {
@@ -174,7 +231,7 @@ export function getCard(id: string): Card | null {
     const result = stmt.executeSync<CardRow>([id]);
     const row = result.getFirstSync();
     if (!row) return null;
-    return rowToCard(row);
+    return rowToCard(row).card;
   } finally {
     stmt.finalizeSync();
   }
@@ -185,7 +242,7 @@ export function listCards(): Card[] {
   const stmt = db.prepareSync('SELECT * FROM cards ORDER BY date DESC, createdAt DESC');
   try {
     const result = stmt.executeSync<CardRow>();
-    return result.getAllSync().map(rowToCard);
+    return result.getAllSync().map((row) => rowToCard(row).card);
   } finally {
     stmt.finalizeSync();
   }
@@ -208,7 +265,7 @@ export function deleteCard(id: string): Card | null {
       } finally {
         deleteStmt.finalizeSync();
       }
-      deleted = rowToCard(row);
+      deleted = rowToCard(row).card;
     } finally {
       selectStmt.finalizeSync();
     }
@@ -225,7 +282,7 @@ export function clearAll(): Card[] {
     const selectStmt = db.prepareSync('SELECT * FROM cards ORDER BY date DESC, createdAt DESC');
     try {
       const result = selectStmt.executeSync<CardRow>();
-      cards = result.getAllSync().map(rowToCard);
+      cards = result.getAllSync().map((row) => rowToCard(row).card);
     } finally {
       selectStmt.finalizeSync();
     }

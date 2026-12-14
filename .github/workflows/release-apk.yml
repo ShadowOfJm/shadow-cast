@@ -77,6 +77,15 @@ jobs:
       - name: Generate native project
         run: npx expo prebuild --platform android --no-install
 
+      # The version guard has to run *again* after prebuild: the first run
+      # happens before android/ exists, so it could only compare app.json
+      # against package.json. The generated build.gradle carries its own
+      # versionCode/versionName - if those disagree with app.json, the APK
+      # would ship the wrong versionCode and Android would refuse the
+      # upgrade with INSTALL_FAILED_VERSION_DOWNGRADE.
+      - name: Check version (against the generated project)
+        run: node scripts/check-version.js
+
       # Must come after prebuild: android/ is gitignored and only exists
       # once the native project has been generated, so hashing it before
       # that would always produce an empty hash.
@@ -89,23 +98,30 @@ jobs:
           key: gradle-${{ runner.os }}-${{ hashFiles('android/**/*.gradle*') }}
           restore-keys: gradle-${{ runner.os }}-
 
-      # Release signing. Set these four repository secrets to ship a real
-      # certificate; without them the build falls back to the shared Android
-      # debug key, which anyone can impersonate — fine for a local test build,
-      # not for a published APK.
+      # Release signing. Two paths, in priority order:
+      #
+      #  1. A private certificate from the repository secrets. If those are
+      #     configured they win - inject-signing.js writes the signingConfig
+      #     and apply-release-signing.js then refuses to touch it.
+      #  2. The committed certificate under signing/. It is a *public*
+      #     release certificate (see README), not a private secret: it has to
+      #     live in the repository so that every build - on any machine -
+      #     reproduces the exact same key. Users can only upgrade in place
+      #     if the certificate never changes.
       - name: Restore signing keystore
         id: signing
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
-          if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "::warning::KEYSTORE_BASE64 is not set — this APK will be signed with the public Android debug key and must not be distributed."
-            echo "signed=false" >> "$GITHUB_OUTPUT"
-            exit 0
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > android/app/release.keystore
+            node scripts/inject-signing.js
+            echo "signed=private" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::No KEYSTORE_BASE64 secret - signing with the committed certificate in signing/shadow-cast.keystore (the same one every released APK uses)."
+            node scripts/apply-release-signing.js
+            echo "signed=committed" >> "$GITHUB_OUTPUT"
           fi
-          echo "$KEYSTORE_BASE64" | base64 -d > android/app/release.keystore
-          node scripts/inject-signing.js
-          echo "signed=true" >> "$GITHUB_OUTPUT"
 
       - name: Build release APK
         working-directory: android
@@ -117,6 +133,22 @@ jobs:
         run: |
           ./gradlew assembleRelease --no-daemon \
             -PreactNativeArchitectures=${{ github.event.inputs.abi || 'arm64-v8a' }}
+
+      # Guard against shipping a package whose certificate differs from the
+      # one the users already have installed: the APK would be rejected with
+      # INSTALL_FAILED_UPDATE_INCOMPATIBLE and the only way out would be
+      # uninstalling - which wipes the local database and the photos.
+      - name: Verify the APK certificate
+        run: |
+          APK=android/app/build/outputs/apk/release/app-release.apk
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+          "$BUILD_TOOLS/apksigner" verify --print-certs "$APK" | tee apk-cert.txt
+          SHA256=$(grep -i "SHA-256 digest" apk-cert.txt | head -1 | sed -E 's/.*: *//')
+          echo "APK certificate SHA-256: $SHA256"
+          if [ "$SHA256" != "fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c" ]; then
+            echo "::error::The APK certificate does not match the published one ($SHA256). Shipping it would break in-place upgrades for every existing user."
+            exit 1
+          fi
 
       # Gradle names the output app-release.apk. Rename it so the download URL
       # the README advertises (releases/latest/download/shadow-cast-release.apk)

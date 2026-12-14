@@ -12,10 +12,17 @@
  *   2. versionCode 是正整数
  *   3. 若环境变量 PREVIOUS_VERSION_CODE 有值（CI 用 git 取上一个 tag 的值传进来），
  *      则要求当前 versionCode 严格大于它
+ *   4. 若生成工程 android/app/build.gradle 存在，它的 versionCode/versionName
+ *      必须与 app.json 一致（不存在则打印 warning 跳过）
  *
  * 第 3 项刻意不在本脚本里调 git：脚本只做纯文本判断，不依赖 git 可执行文件，
  * 本地、CI、任何沙箱里跑出来的结果都一样。取上一个版本的活儿交给调用方
  * （.github/workflows/release-apk.yml 里的 shell 步骤）。
+ *
+ * 第 4 项查的是「已经生成出来的原生工程」。android/ 在 .gitignore 里，
+ * 每次 prebuild 都会重新生成 —— 如果 app.json 改了版本而生成工程还是旧的，
+ * 打出来的 APK 带的就是旧 versionCode，装到用户手机上直接 VERSION_DOWNGRADE。
+ * 所以 CI 在 prebuild 之后要再跑一次本脚本，让这种不一致硬失败。
  */
 const fs = require('fs')
 const path = require('path')
@@ -72,3 +79,43 @@ if (rawPrevious === undefined || rawPrevious === '') {
 }
 
 console.log(`[check-version] version ${version} / versionCode ${versionCode} OK`)
+
+// --- 4. 生成工程的版本号必须与 app.json 一致 ------------------------
+// android/ 是 gitignore 的，prebuild 之前根本不存在，所以「不存在就跳过」——
+// CI 里第一次跑本脚本就在 prebuild 之前，那时它必须安静放过。
+const gradlePath = path.join(repoRoot, 'android', 'app', 'build.gradle')
+if (!fs.existsSync(gradlePath)) {
+  console.log(
+    '[check-version] android/app/build.gradle 不存在，跳过生成工程版本号检查' +
+      '（prebuild 之后才会生成；CI 里 prebuild 之后会再跑一次本脚本）'
+  )
+} else {
+  const gradle = fs.readFileSync(gradlePath, 'utf8')
+  const gradleVersionCode = gradle.match(/^\s*versionCode\s+(\d+)\s*$/m)
+  const gradleVersionName = gradle.match(/^\s*versionName\s+["']([^"']+)["']\s*$/m)
+
+  if (!gradleVersionCode) {
+    fail('android/app/build.gradle 里找不到 versionCode')
+  }
+  if (!gradleVersionName) {
+    fail('android/app/build.gradle 里找不到 versionName')
+  }
+  if (Number(gradleVersionCode[1]) !== versionCode) {
+    fail(
+      `生成工程的 versionCode (${gradleVersionCode[1]}) 与 app.json 的 ` +
+        `expo.android.versionCode (${versionCode}) 不一致。` +
+        '\n          打出来的 APK 会带旧 versionCode，Android 直接拒绝安装（VERSION_DOWNGRADE）。' +
+        '\n          删掉 android/ 重新 npx expo prebuild --platform android 再试。'
+    )
+  }
+  if (gradleVersionName[1] !== version) {
+    fail(
+      `生成工程的 versionName (${gradleVersionName[1]}) 与 app.json 的 ` +
+        `expo.version (${version}) 不一致。` +
+        '\n          删掉 android/ 重新 npx expo prebuild --platform android 再试。'
+    )
+  }
+  console.log(
+    `[check-version] 生成工程 version ${gradleVersionName[1]} / versionCode ${gradleVersionCode[1]} ✓`
+  )
+}

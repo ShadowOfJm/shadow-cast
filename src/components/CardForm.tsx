@@ -2,6 +2,8 @@ import { useCallback, useState } from 'react'
 import type { ReactNode } from 'react'
 import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
 import { toLocalDateString } from '../lib/date'
+import { validateCardForm } from '../lib/feedback'
+import type { CardFormErrors } from '../lib/feedback'
 import { WEATHERS } from '../lib/weather'
 import type { TemplateName } from '../types'
 import { colors, fontSize, radius, spacing } from '../theme'
@@ -9,6 +11,7 @@ import { useSunTimes } from '../hooks/useSunTimes'
 import { Calendar } from './Calendar'
 import { CardView } from './CardView'
 import { ChipRow } from './ChipRow'
+import { FieldError } from './FieldError'
 import { PhotoPicker } from './PhotoPicker'
 import { PressableScale } from './PressableScale'
 import { SectionTitle } from './SectionTitle'
@@ -34,8 +37,11 @@ export interface CardFormProps {
   initialValues: CardFormValues
   /**
    * 保存。回调里拿到当前全部字段。
-   * 校验（天气/心情/一句话必填）放在这里做，因为提示文案和保存后的跳转
-   * 由页面决定——表单组件不该知道「保存完要去哪一页」。
+   *
+   * **校验已经在组件内部做完**：天气/心情/一句话的必填检查与内联提示
+   * 都收在这里（`validateCardForm` + `FieldError`），所以新建页与编辑页
+   * 的提示文案与提示位置必然一致，不会出现「一处内联、一处弹窗」的漂移。
+   * 页面只负责「保存后跳哪一页」，所以这个回调被调用时字段一定是合法的。
    */
   onSubmit: (values: CardFormValues) => void
   submitLabel: string
@@ -78,6 +84,8 @@ export function CardForm(props: CardFormProps) {
     return new Date(Number(parts[1]), Number(parts[2]) - 1, 1)
   })
   const [busy, setBusy] = useState(false)
+  // 当前三个必填字段的校验错误。空对象表示没有错误。
+  const [errors, setErrors] = useState<CardFormErrors>({})
 
   // 弧线的日出日落跟着表单里选的日期走（不是「今天」）：用户在日历上翻到
   // 上个月补记一张卡片时，弧线该是那一天的日照长度。
@@ -85,9 +93,21 @@ export function CardForm(props: CardFormProps) {
 
   const onChangeMonth = useCallback((m: Date) => setCalMonth(m), [])
   const onSelectDate = useCallback((d: string) => setDate(d), [])
-  const onWeatherChange = useCallback((v: string) => setWeather(v), [])
-  const onMoodChange = useCallback((v: string) => setMood(v), [])
+  // 用户改了字段就顺手撤掉这条提示：红字还挂着、输入已经合法，比不提示更误导人。
+  const onWeatherChange = useCallback((v: string) => {
+    setWeather(v)
+    setErrors((prev) => (prev.weather ? { ...prev, weather: undefined } : prev))
+  }, [])
+  const onMoodChange = useCallback((v: string) => {
+    setMood(v)
+    setErrors((prev) => (prev.mood ? { ...prev, mood: undefined } : prev))
+  }, [])
   const onTemplateChange = useCallback((t: TemplateName) => setTemplate(t), [])
+
+  const onCaptionChange = useCallback((text: string) => {
+    setCaption(text)
+    setErrors((prev) => (prev.caption ? { ...prev, caption: undefined } : prev))
+  }, [])
 
   // 依赖 photos.length：它决定这次还能选几张，闭包里必须是最新长度
   const handleAddPhotos = useCallback(async () => {
@@ -128,6 +148,11 @@ export function CardForm(props: CardFormProps) {
   const handleReorder = useCallback((next: string[]) => setPhotos(next), [])
 
   const handleSubmit = useCallback(() => {
+    // 校验放在这里而不是页面里：新建页和编辑页共用这一个组件，
+    // 校验与提示文案只此一份，两边不可能漂移。
+    const nextErrors = validateCardForm({ weather, mood, caption })
+    setErrors(nextErrors)
+    if (Object.keys(nextErrors).length > 0) return
     onSubmit({ date, weather, mood, location, caption, template, photos })
   }, [onSubmit, date, weather, mood, location, caption, template, photos])
 
@@ -143,8 +168,10 @@ export function CardForm(props: CardFormProps) {
       />
       <SectionTitle>天气</SectionTitle>
       <ChipRow options={WEATHERS} value={weather} onChange={onWeatherChange} />
+      <FieldError message={errors.weather} />
       <SectionTitle>心情</SectionTitle>
       <ChipRow options={MOODS} value={mood} onChange={onMoodChange} />
+      <FieldError message={errors.mood} />
       <SectionTitle>地点</SectionTitle>
       <TextInput style={styles.input} placeholder="地点（可选）" value={location} onChangeText={setLocation} />
       <SectionTitle>一句话</SectionTitle>
@@ -152,10 +179,11 @@ export function CardForm(props: CardFormProps) {
         style={[styles.input, styles.captionInput]}
         placeholder="一句话记录今天…"
         value={caption}
-        onChangeText={setCaption}
+        onChangeText={onCaptionChange}
         multiline
         maxLength={80}
       />
+      <FieldError message={errors.caption} />
       <TemplatePicker value={template} onChange={onTemplateChange} />
       <SectionTitle>预览</SectionTitle>
       <View style={styles.previewWrap}>

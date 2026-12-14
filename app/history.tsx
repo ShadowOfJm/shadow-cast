@@ -1,13 +1,16 @@
 import { useCallback, useMemo, useState } from 'react'
-import { Alert, Image, Pressable, SectionList, StyleSheet, Text, View } from 'react-native'
+import { Image, Pressable, SectionList, StyleSheet, Text, View } from 'react-native'
 import { router, useFocusEffect } from 'expo-router'
 import { MaterialCommunityIcons } from '@expo/vector-icons'
 import { listCards } from '../src/database'
 import { deleteCardWithPhotos } from '../src/cardService'
 import { getDisplayPhotoPath } from '../src/photo'
+import { getStorageHealth } from '../src/storageHealth'
 import { getTemplate } from '../src/templates'
 import { formatDisplayDate, formatMonthLabel } from '../src/lib/date'
 import { formatWeather } from '../src/lib/weather'
+import { deleteCardConfirmText } from '../src/lib/feedback'
+import { Dialog } from '../src/components/Dialog'
 import { TabBar } from '../src/components/TabBar'
 import { PressableScale } from '../src/components/PressableScale'
 import { useTabBarPadding } from '../src/hooks/useTabBarPadding'
@@ -48,6 +51,11 @@ function groupByMonth(cards: Card[]): CardSection[] {
 
 export default function HistoryScreen() {
   const [cards, setCards] = useState<Card[]>([])
+  // 缺图卡片：库里有引用、磁盘上已经没有对应文件了。
+  // 这些卡片照样显示正文，只在缩略图位置标「照片丢失」，不让它变成一片空白。
+  const [missingPhotoIds, setMissingPhotoIds] = useState<Set<string>>(new Set())
+  // 删除确认弹窗
+  const [deleteTarget, setDeleteTarget] = useState<Card | null>(null)
   const bottomPadding = useTabBarPadding()
 
   // 用 useFocusEffect 而不是 useEffect：从详情页 / 编辑页返回时列表页不会重新挂载，
@@ -57,29 +65,11 @@ export default function HistoryScreen() {
   useFocusEffect(
     useCallback(() => {
       setCards(listCards())
+      setMissingPhotoIds(new Set(getStorageHealth().missingPhotoCardIds))
     }, [])
   )
 
   const sections = useMemo(() => groupByMonth(cards), [cards])
-
-  const onDelete = (card: Card) => {
-    // 同详情页：去重后照片可能被别的卡片共用，不能按张数承诺一定删文件。
-    const photoNote =
-      card.photoPaths.length > 0
-        ? '不再被其他卡片使用的照片会一并删除，删除后无法恢复。'
-        : '删除后无法恢复。'
-    Alert.alert('删除卡片', photoNote, [
-      { text: '取消' },
-      {
-        text: '删除',
-        style: 'destructive',
-        onPress: async () => {
-          await deleteCardWithPhotos(card.id)
-          setCards(listCards())
-        },
-      },
-    ])
-  }
 
   return (
     <View style={styles.container}>
@@ -97,6 +87,7 @@ export default function HistoryScreen() {
           // 日期与天气各算一次，避免同一个纯函数在 JSX 里被调两遍（天气还要判空）。
           const displayDate = formatDisplayDate(item.date, 'list')
           const displayWeather = formatWeather(item.weather)
+          const photoMissing = missingPhotoIds.has(item.id)
           return (
             <View style={styles.card}>
               <View style={styles.rowWrap}>
@@ -110,12 +101,18 @@ export default function HistoryScreen() {
                 >
                   <View style={styles.thumbBox}>
                     <View style={styles.thumbClip}>
-                      {item.photoPaths[0] ? (
+                      {item.photoPaths[0] && !photoMissing ? (
                         <Image
                           source={{ uri: getDisplayPhotoPath(item.photoPaths[0]) }}
                           style={styles.thumb}
                           resizeMode="cover"
                         />
+                      ) : item.photoPaths[0] && photoMissing ? (
+                        // 照片丢了：占位上直接写清「照片丢失」，
+                        // 比留一个灰块让用户自己猜要好。
+                        <View style={[styles.thumbPlaceholder, styles.thumbMissing]}>
+                          <Text style={styles.thumbMissingText}>照片丢失</Text>
+                        </View>
                       ) : (
                         <View style={styles.thumbPlaceholder} />
                       )}
@@ -145,6 +142,11 @@ export default function HistoryScreen() {
                     <Text style={styles.caption} numberOfLines={2}>
                       {item.caption}
                     </Text>
+                    {photoMissing && (
+                      <View style={styles.missingPill}>
+                        <Text style={styles.missingPillText}>照片丢失</Text>
+                      </View>
+                    )}
                     <View style={styles.templatePill}>
                       <Text style={styles.templateLabel}>{getTemplate(item.template).label}</Text>
                     </View>
@@ -153,7 +155,7 @@ export default function HistoryScreen() {
               </View>
               <Pressable
                 style={styles.deleteBtn}
-                onPress={() => onDelete(item)}
+                onPress={() => setDeleteTarget(item)}
                 accessibilityRole="button"
                 accessibilityLabel="删除卡片"
                 hitSlop={8}
@@ -182,6 +184,32 @@ export default function HistoryScreen() {
         ]}
       />
       <TabBar activeKey="history" />
+      <Dialog
+        visible={deleteTarget !== null}
+        title="删除卡片"
+        message={
+          deleteTarget
+            ? deleteCardConfirmText(deleteTarget.photoPaths.length > 0)
+            : undefined
+        }
+        actions={[
+          { label: '取消', variant: 'plain' },
+          {
+            label: '删除',
+            variant: 'danger',
+            onPress: () => {
+              const target = deleteTarget
+              if (!target) return
+              void (async () => {
+                await deleteCardWithPhotos(target.id)
+                setCards(listCards())
+                setMissingPhotoIds(new Set(getStorageHealth().missingPhotoCardIds))
+              })()
+            },
+          },
+        ]}
+        onRequestClose={() => setDeleteTarget(null)}
+      />
     </View>
   )
 }
@@ -252,6 +280,17 @@ const styles = StyleSheet.create({
     height: '100%',
     backgroundColor: colors.border,
   },
+  /** 缺图卡片的占位：浅色底 + 居中提示文字 */
+  thumbMissing: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.dangerSoft,
+  },
+  thumbMissingText: {
+    fontSize: fontSize.xs,
+    color: colors.danger,
+    fontWeight: '600',
+  },
   photoCount: {
     position: 'absolute',
     right: spacing.xs,
@@ -307,6 +346,20 @@ const styles = StyleSheet.create({
   templateLabel: {
     fontSize: fontSize.xs,
     color: colors.muted,
+  },
+  /** 缺图标注胶囊：正文照常显示，只多这一枚提示 */
+  missingPill: {
+    alignSelf: 'flex-start',
+    marginTop: spacing.sm,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: radius.pill,
+    backgroundColor: colors.dangerSoft,
+  },
+  missingPillText: {
+    fontSize: fontSize.xs,
+    color: colors.danger,
+    fontWeight: '600',
   },
   deleteBtn: {
     justifyContent: 'center',

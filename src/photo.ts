@@ -1,14 +1,30 @@
 import { Image } from 'react-native'
-import { Directory, File, Paths } from 'expo-file-system'
+import { Directory, File } from 'expo-file-system'
 import * as ImageManipulator from 'expo-image-manipulator'
 import * as ImagePicker from 'expo-image-picker'
+// 照片目录从契约文件取：`src/photosDir.ts` 是唯一来源（备份模块也用它）。
+// 本文件原来自己抄了一份 `photosDir()` + `PHOTOS_DIR_NAME`，两份定义迟早漂移，
+// 漂移的结果是备份写到另一个目录、清扫却去另一个目录找孤儿。
+import { photosDir, trashDir } from './photosDir'
 // 缩略图路径的推导是纯字符串逻辑，抽到零依赖的 lib 里是为了能被 vitest 直接测
 // （本文件依赖 react-native，node 环境下加载不了）。这里转出，保持公开 API 不变。
-import { THUMB_SUFFIX, getThumbnailPath } from './lib/photoPath'
+// 同一个 lib 里还有：孤儿判定（解析失败当保留）、回收站宽限期与保留目录过滤——
+// 这些都是「误删照片」事故的核心判据，必须有测试覆盖，而本文件没法在 node 下加载。
+import {
+  THUMB_SUFFIX,
+  getFileName,
+  getThumbnailPath,
+  isReservedEntryName,
+  isTrashExpired,
+  makeTrashEntryName,
+  parseTrashEntryName,
+} from './lib/photoPath'
 
 export { getThumbnailPath }
+// 宽限期常量也从这里转出：调用方（清扫、数据体检界面）多半是 import `photo.ts`
+// 而不是零依赖的 lib，定义仍然只有 lib 里那一份。
+export { ORPHAN_GRACE_MS } from './lib/photoPath'
 
-const PHOTOS_DIR_NAME = 'photos'
 const MAX_EDGE = 1600
 /** 列表缩略图长边。history 的格子是 64dp，256px 在 3x 屏上还有余量。 */
 const THUMB_MAX_EDGE = 256
@@ -37,10 +53,6 @@ function randomSuffix(): string {
 
 function buildFileName(): string {
   return `${Date.now()}-${randomSuffix()}.jpg`
-}
-
-function photosDir(): Directory {
-  return new Directory(Paths.document, PHOTOS_DIR_NAME)
 }
 
 /* ---------------- 启动清扫的就绪门控 ---------------- */
@@ -109,16 +121,6 @@ function computeThumbSize(width: number, height: number): { width: number; heigh
     width: Math.max(1, Math.round(width * scale)),
     height: Math.max(1, Math.round(height * scale)),
   }
-}
-
-/**
- * 取路径最后一段（文件名）。目录列举和卡片里存的路径要判等时只看文件名：
- * `list()` 返回的 uri 与 `new File()` 拼出来的 uri 在 scheme/父路径规范化上
- * 可能不一致，而 photos/ 下的文件名是我们自己生成的（纯 ASCII 数字字母和 `-`），
- * 不会被百分号编码，文件名才是稳定且唯一的键。
- */
-function getFileName(path: string): string {
-  return path.slice(path.lastIndexOf('/') + 1)
 }
 
 /**
@@ -199,6 +201,12 @@ function findExistingByDigest(dir: Directory, digest: string): string | null {
   const marker = `${HASH_PREFIX}${digest.slice(0, HASH_LENGTH)}-`
   try {
     for (const entry of dir.list()) {
+      // 跳过保留目录（回收站 `photos/.trash/`）：里面的文件是「等满宽限期才删」的孤儿，
+      // 不是「正在使用的照片」。判重时命中它会让新导入的照片复用一份
+      // 马上就要被删掉的文件——过几天卡片就变成空白。
+      if (isReservedEntryName(entry.name)) {
+        continue
+      }
       if (!(entry instanceof File)) {
         continue
       }
@@ -415,9 +423,39 @@ export async function removePhoto(storedPath: string): Promise<void> {
  * 原图被保留时它的缩略图必须留着；反过来「原图已删、缩略图还在」的悬空文件
  * 不在保留集合里，会被一起回收——比只扫原图更干净。
  *
+ * `options.unknownPhotoPaths`：**有卡片的 photoPaths 解析失败**时必须传 true。
+ *
+ * 为什么要这个开关：解析失败意味着「我们不知道那张卡片引用了哪些文件」。
+ * 此时任何文件都可能是它正在用的——把整个 photos/ 目录当成孤儿来回收，
+ * 等于赌用户没点过那张卡。所以这里的做法是**一个都不删**（返回空数组）：
+ * 「全部保留」是唯一能保证不丢照片的选项。
+ *
  * 目录不存在时返回空数组而不是抛错，调用方（启动流程）不用先判断。
  */
-export function listOrphanPhotoFiles(referencedPaths: string[]): string[] {
+export function listOrphanPhotoFiles(
+  referencedPaths: string[],
+  options?: { unknownPhotoPaths?: boolean }
+): string[] {
+  // 有未知卡片 → 全部按「被引用」处理，本次不回收任何文件。
+  if (options?.unknownPhotoPaths) {
+    return []
+  }
+  return listUnreferencedPhotoFiles(referencedPaths)
+}
+
+/**
+ * 列出 photos/ 里没有被任何卡片引用、可以回收的文件（**不做**未知判断）。
+ *
+ * 与 `listOrphanPhotoFiles` 的区别只有「未知卡片」这一项：这里假设调用方
+ * 已经知道所有卡片的引用集合是完整的。数据体检要统计孤儿数量，
+ * 用的是这个版本（未知存在时它给出的只是一个上界，体检界面会同时显示
+ * 「未知卡片数」，让用户知道这个数字不可全信）。
+ *
+ * 目录列举时跳过保留目录（`photos/.trash/`）：回收站里的文件是「已判定为孤儿、
+ * 但还在宽限期内」的文件，不是「没人用的新文件」。把它们当成孤儿再处理一遍，
+ * 回收站就会变成黑洞，文件永远出不来。
+ */
+export function listUnreferencedPhotoFiles(referencedPaths: string[]): string[] {
   const dir = photosDir()
   if (!dir.exists) {
     return []
@@ -436,6 +474,10 @@ export function listOrphanPhotoFiles(referencedPaths: string[]): string[] {
   }
   const orphans: string[] = []
   for (const entry of entries) {
+    // 跳过保留目录（回收站）。
+    if (isReservedEntryName(entry.name)) {
+      continue
+    }
     if (!(entry instanceof File)) {
       continue
     }
@@ -444,6 +486,193 @@ export function listOrphanPhotoFiles(referencedPaths: string[]): string[] {
     }
   }
   return orphans
+}
+
+/* ---------------- 孤儿宽限期：回收站 ---------------- */
+
+/**
+ * 列出 photos/ 下的普通文件（不含回收站目录项、不含子目录）。
+ *
+ * 数据体检（`src/storageHealth.ts`）用它统计照片数与占用字节；
+ * 回收站里的文件不计入——那些文件已经判定为孤儿，用户看到的
+ * 「我的照片占了多少空间」应该只算真正还在用的照片。
+ */
+export function listPhotoFiles(): File[] {
+  const dir = photosDir()
+  if (!dir.exists) {
+    return []
+  }
+  let entries: (Directory | File)[] = []
+  try {
+    entries = dir.list()
+  } catch {
+    return []
+  }
+  const files: File[] = []
+  for (const entry of entries) {
+    if (isReservedEntryName(entry.name)) {
+      continue
+    }
+    if (entry instanceof File) {
+      files.push(entry)
+    }
+  }
+  return files
+}
+
+/** 列出回收站里的文件（`photos/.trash/` 下）。回收站不存在时返回空数组。 */
+export function listTrashFiles(): File[] {
+  const dir = trashDir()
+  if (!dir.exists) {
+    return []
+  }
+  let entries: (Directory | File)[] = []
+  try {
+    entries = dir.list()
+  } catch {
+    return []
+  }
+  const files: File[] = []
+  for (const entry of entries) {
+    if (entry instanceof File) {
+      files.push(entry)
+    }
+  }
+  return files
+}
+
+/**
+ * 把一个孤儿文件移进回收站（`photos/.trash/`），不真删。
+ *
+ * 为什么要宽限期：孤儿判定本质是**猜**——卡片刚导入还没落库、
+ * `photoPaths` 解析失败、或者引用它的卡片被误删，都会让一个**仍在使用**的文件
+ * 被误判成孤儿。原来误判即删除，用户直接丢照片；现在误判只会让文件
+ * 在回收站躺 7 天，期间还能被捞回来（见 `restoreFromTrash`）。
+ *
+ * 移不动（文件被占用、回收站建不出来）时返回 false：留在 photos/ 里
+ * 总比半路失败把文件搞坏好，下次启动再试。
+ */
+export async function moveToTrash(uri: string): Promise<boolean> {
+  try {
+    const source = new File(uri)
+    if (!source.exists) {
+      return false
+    }
+    const dir = trashDir()
+    if (!dir.exists) {
+      // `intermediates` 保证连父目录（photos/）一起建；`idempotent` 让并发清扫
+      // 撞到同一个回收站目录时不会抛错。
+      dir.create({ intermediates: true, idempotent: true })
+    }
+    // 回收站里的文件名带「进入回收站的时间戳」：
+    // 过期判断需要一个可靠的「它什么时候进的回收站」，而文件自身的 mtime
+    // 是照片的创建时间（move 不会改 mtime），一张老照片会当场被真删。
+    // 时间戳同时保证不撞名：同一个文件名被先后移进回收站两次也不会撞。
+    //
+    // 但同一毫秒里搬两个同名文件仍会撞（`move` 撞名会抛
+    // DestinationAlreadyExists，文件留在原地，下次清扫再撞一次，永远搬不走）。
+    // 撞名时把时间戳 +1ms 依次试：时间戳只用来算「躺了多久」，
+    // 偏一毫秒完全不影响过期判断。
+    const base = Date.now()
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      const target = new File(dir, makeTrashEntryName(source.name, base + attempt))
+      if (target.exists) {
+        continue
+      }
+      await source.move(target)
+      return true
+    }
+    return false
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 删掉回收站里已经过了宽限期的文件，返回真删掉的文件数。
+ *
+ * 判据优先用文件名里编进去的「进入回收站的时间戳」——
+ * 那是唯一可靠的「它在回收站里躺了多久」的来源。
+ *
+ * 认不出时间戳（老版本移进来的文件）时退回用 `File.lastModified`：
+ * 文件的 mtime 是照片的创建时间，所以这种情况下的过期判断偏保守
+ * （老照片会马上被删），但只影响**本功能上线前**就已经在回收站里的文件，
+ * 新流程移进来的文件一律带时间戳。
+ *
+ * 读不到 mtime 时**保留**（宁可多占一点磁盘，也不能因为读不到时间就删用户文件）。
+ */
+export function purgeExpiredTrash(now: number = Date.now()): number {
+  let deleted = 0
+  for (const file of listTrashFiles()) {
+    const { enteredAt } = parseTrashEntryName(file.name)
+    // 时间戳认不出来时退回文件 mtime；两者都读不到就保留。
+    const reference = enteredAt ?? file.lastModified
+    if (!isTrashExpired(reference, now)) {
+      continue
+    }
+    try {
+      file.delete()
+      deleted += 1
+    } catch {
+      // 删不掉（被占用）就留着，下次启动再试。
+    }
+  }
+  return deleted
+}
+
+/**
+ * 把「卡片正在引用、但文件已经躺在回收站里」的文件搬回 photos/。
+ *
+ * 为什么需要：孤儿判定会出错。一个文件被误判成孤儿移进回收站之后，
+ * 引用它的卡片就变成空白了（卡片里存的是完整 uri，文件挪走就找不到）。
+ * 宽限期只有在「能搬回来」时才有意义，所以每次清扫前都先做一次还原：
+ * 只要还有卡片引用这个文件名，就把它搬回 photos/。
+ *
+ * 搬回时以**文件名**为准（卡片里存的是 `photos/xxx.jpg` 这种完整 uri，
+ * 但目录 uri 的规范化方式可能不同，比对文件名才稳）。
+ *
+ * 返回搬回来的文件数。
+ */
+export async function restoreFromTrash(referencedPaths: string[]): Promise<number> {
+  const dir = photosDir()
+  const trash = listTrashFiles()
+  if (trash.length === 0) {
+    return 0
+  }
+  // 回收站里的文件名带时间戳前缀，比对时要去掉前缀拿回原文件名。
+  const trashByName = new Map<string, File>()
+  for (const file of trash) {
+    const { originalName } = parseTrashEntryName(file.name)
+    trashByName.set(originalName, file)
+  }
+  const wanted = new Set<string>()
+  for (const path of referencedPaths) {
+    wanted.add(getFileName(path))
+    wanted.add(getFileName(getThumbnailPath(path)))
+  }
+  let restored = 0
+  for (const name of wanted) {
+    const source = trashByName.get(name)
+    if (!source) {
+      continue
+    }
+    try {
+      if (!dir.exists) {
+        dir.create({ intermediates: true, idempotent: true })
+      }
+      const target = new File(dir, name)
+      if (target.exists) {
+        // photos/ 下已经有同名文件（内容可能是另一张），不动它——
+        // 覆盖会把正在用的文件换掉。
+        continue
+      }
+      await source.move(target)
+      restored += 1
+    } catch {
+      // 搬不回来就留着，等下一次启动再试。
+    }
+  }
+  return restored
 }
 
 export async function clearPhotosDir(): Promise<void> {

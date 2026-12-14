@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ElementRef } from 'react'
-import { ActivityIndicator, Alert, PixelRatio, Pressable, ScrollView, Text, useWindowDimensions, View } from 'react-native'
+import { ActivityIndicator, PixelRatio, Pressable, ScrollView, Text, useWindowDimensions, View } from 'react-native'
 import { StyleSheet } from 'react-native'
 import { captureRef } from 'react-native-view-shot'
 import * as MediaLibrary from 'expo-media-library/legacy'
@@ -8,8 +8,12 @@ import * as Sharing from 'expo-sharing'
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router'
 import { getCard } from '../../src/database'
 import { deleteCardWithPhotos } from '../../src/cardService'
+import { getStorageHealth } from '../../src/storageHealth'
+import { deleteCardConfirmText } from '../../src/lib/feedback'
 import { CardView } from '../../src/components/CardView'
+import { Dialog } from '../../src/components/Dialog'
 import { PressableScale } from '../../src/components/PressableScale'
+import { showToast } from '../../src/components/Toast'
 import { useSunTimes } from '../../src/hooks/useSunTimes'
 import { colors, fontSize, radius, spacing } from '../../src/theme'
 import type { Card } from '../../src/types'
@@ -28,6 +32,12 @@ export default function CardDetailScreen() {
   const [card, setCard] = useState<Card | null>(null)
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState<'save' | 'share' | null>(null)
+  // 导出 / 分享失败时的弹窗。title 固定，message 放具体原因。
+  const [errorDialog, setErrorDialog] = useState<{ title: string; message: string } | null>(null)
+  // 删除二次确认
+  const [deleteVisible, setDeleteVisible] = useState(false)
+  // 这张卡片的照片是否已经丢了（库里有引用、磁盘上没文件）
+  const [photoMissing, setPhotoMissing] = useState(false)
   // 导出副本的图片是否全部解码 + 是否完成布局，两个条件都满足才允许截图
   const [imagesReady, setImagesReady] = useState(false)
   const [exportLaidOut, setExportLaidOut] = useState(false)
@@ -47,6 +57,7 @@ export default function CardDetailScreen() {
   useFocusEffect(
     useCallback(() => {
       setCard(getCard(id))
+      setPhotoMissing(getStorageHealth().missingPhotoCardIds.includes(id))
       setLoading(false)
     }, [id])
   )
@@ -84,14 +95,14 @@ export default function CardDetailScreen() {
     try {
       const perm = await MediaLibrary.requestPermissionsAsync(true)
       if (!perm.granted) {
-        Alert.alert('无法导出', '需要相册写入权限才能保存图片')
+        setErrorDialog({ title: '无法导出', message: '需要相册写入权限才能保存图片' })
         return
       }
       const uri = await captureCard()
       await MediaLibrary.saveToLibraryAsync(uri)
-      Alert.alert('已保存到相册')
+      showToast('已保存到相册')
     } catch (e) {
-      Alert.alert('导出失败', e instanceof Error ? e.message : String(e))
+      setErrorDialog({ title: '导出失败', message: e instanceof Error ? e.message : String(e) })
     } finally {
       setBusy(null)
     }
@@ -102,13 +113,13 @@ export default function CardDetailScreen() {
     setBusy('share')
     try {
       if (!(await Sharing.isAvailableAsync())) {
-        Alert.alert('无法分享', '当前设备不支持系统分享')
+        setErrorDialog({ title: '无法分享', message: '当前设备不支持系统分享' })
         return
       }
       const uri = await captureCard()
       await Sharing.shareAsync(uri, { mimeType: 'image/png', dialogTitle: '分享卡片' })
     } catch (e) {
-      Alert.alert('分享失败', e instanceof Error ? e.message : String(e))
+      setErrorDialog({ title: '分享失败', message: e instanceof Error ? e.message : String(e) })
     } finally {
       setBusy(null)
     }
@@ -121,23 +132,7 @@ export default function CardDetailScreen() {
 
   const onDelete = () => {
     if (!card) return
-    // 文案不再承诺「删掉 N 张照片」：导入去重之后同一张照片可能被别的卡片共用，
-    // 只有没人再引用时文件才会真的被删。写成固定张数会让用户以为照片没了。
-    const photoNote =
-      card.photoPaths.length > 0
-        ? '不再被其他卡片使用的照片会一并删除，删除后无法恢复。'
-        : '删除后无法恢复。'
-    Alert.alert('删除卡片', photoNote, [
-      { text: '取消' },
-      {
-        text: '删除',
-        style: 'destructive',
-        onPress: async () => {
-          await deleteCardWithPhotos(card.id)
-          router.replace('history')
-        },
-      },
-    ])
+    setDeleteVisible(true)
   }
 
   if (loading) {
@@ -159,6 +154,13 @@ export default function CardDetailScreen() {
   return (
     <View style={styles.root}>
       <ScrollView contentContainerStyle={styles.content}>
+        {/* 照片丢了：正文照常显示，只在顶部加一条提示。
+            不把卡片渲染成空白——用户还要看日期、天气和那句话。 */}
+        {photoMissing && (
+          <View style={styles.missingBar}>
+            <Text style={styles.missingBarText}>照片丢失</Text>
+          </View>
+        )}
         {/* 显式给宽度并居中：ScrollView 的 content 默认 alignItems:'stretch'，
             宽屏上这层会被拉得比卡片宽，卡片就贴左、右边留白。 */}
         <View style={[styles.previewWrap, { width: cardWidth }]}>
@@ -231,6 +233,37 @@ export default function CardDetailScreen() {
           onReadyChange={onExportReadyChange}
         />
       </View>
+
+      <Dialog
+        visible={errorDialog !== null}
+        title={errorDialog?.title ?? ''}
+        message={errorDialog?.message}
+        actions={[{ label: '知道了' }]}
+        onRequestClose={() => setErrorDialog(null)}
+      />
+
+      {/* 删除确认。文案不写死照片张数：同一张照片可能被别的卡片共用，
+          只有没人再引用时文件才会真的被删。 */}
+      <Dialog
+        visible={deleteVisible}
+        title="删除卡片"
+        message={card ? deleteCardConfirmText(card.photoPaths.length > 0) : undefined}
+        actions={[
+          { label: '取消', variant: 'plain' },
+          {
+            label: '删除',
+            variant: 'danger',
+            onPress: () => {
+              if (!card) return
+              void (async () => {
+                await deleteCardWithPhotos(card.id)
+                router.replace('history')
+              })()
+            },
+          },
+        ]}
+        onRequestClose={() => setDeleteVisible(false)}
+      />
     </View>
   )
 }
@@ -272,6 +305,20 @@ const styles = StyleSheet.create({
     marginLeft: spacing.sm,
     color: colors.muted,
     fontSize: fontSize.md,
+  },
+  /** 缺图提示条：正文照常显示，这里只说明照片没了 */
+  missingBar: {
+    alignSelf: 'center',
+    marginBottom: spacing.md,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.xs + 2,
+    borderRadius: radius.pill,
+    backgroundColor: colors.dangerSoft,
+  },
+  missingBarText: {
+    color: colors.danger,
+    fontSize: fontSize.sm,
+    fontWeight: '600',
   },
   primaryBtn: {
     backgroundColor: colors.ink,

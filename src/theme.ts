@@ -23,6 +23,8 @@ export const colors = {
   dangerSoft: '#fdecec',
   /** 深色按钮上的文字 */
   onInk: '#ffffff',
+  /** 弹窗遮罩。半透明深色，盖住底层页面又不至于全黑 */
+  overlay: 'rgba(20,20,31,0.45)',
 } as const;
 
 /** 4 的倍数，保持垂直节奏一致 */

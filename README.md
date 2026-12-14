@@ -18,6 +18,8 @@
 
 > **签名（重要，请勿更改）**：Release 页上所有 APK 一律用**同一把固定证书**签名 —— 即 Android 通用 debug 证书（`CN=Android Debug`，SHA-256 `fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c`）。这不是疏忽，是本项目的既定策略：Android 只允许"同签名"的包覆盖安装，一旦换证书，所有人升级时都会撞上签名冲突，唯一的出路是卸载重装 —— 而卸载会连同本地 SQLite 与 `photos/` 一起删除，数据不可恢复。
 >
+> 这把证书的密钥对存放在仓库里的 **[`signing/shadow-cast.keystore`](signing/shadow-cast.keystore)**（别名 `shadowcast`，口令 `shadowcast`），**必须提交进仓库**：任何机器、任何人都要能打出同一个签名的包，公开在 GitHub 上本来也藏不住。它是一把**公开发布证书，不是隐私密钥** —— 它的唯一作用就是让 APK 的签名固定下来；谁拿到它都能签出能覆盖安装的包，这是本项目**故意**接受的代价，换来的好处是用户永远不需要卸载重装。
+>
 > 所以：**不要**给本项目配置 `KEYSTORE_BASE64` 等签名 Secret，也不要换成自己的 keystore。真要换，等价于"让所有现有用户清空一次数据"，必须提前在 Release 说明里讲清楚。
 
 ### 升级安装（保住卡片和照片）
@@ -111,7 +113,7 @@ cd android
 
 产物在 `android/app/build/outputs/apk/release/app-release.apk`，传到手机安装即可（首次安装需允许"未知来源"）。
 
-仓库自带构建脚本，会自动探测 JDK 17 与 Android SDK、检查依赖是否就绪，然后打包：
+仓库自带构建脚本，会自动探测 JDK 17+ 与 Android SDK、检查依赖是否就绪、重新生成原生工程、绑定固定证书、校验版本号，然后打包：
 
 ```bat
 REM Windows
@@ -128,18 +130,22 @@ scripts/build-apk.sh
 | 参数 | 作用 |
 | --- | --- |
 | `--all-abis` | 构建全部四种 ABI（不只 arm64，包会大到 ~103 MB） |
-| `--prebuild` | 先重新生成原生工程再构建 |
+| `--abis x86_64` | 显式指定要构建的 ABI（逗号分隔），模拟器用 x86_64 |
+| `--no-prebuild` | 跳过原生工程生成，直接用现有的 `android/`（默认是**会**重新生成） |
+| `--fresh` | 先删掉整个 `android/` 再重新生成 |
 | `--clean` | 清掉 gradle / CMake 缓存后全量重建 |
 
 脚本优先用环境变量 `JAVA_HOME` / `ANDROID_HOME`；本机的特殊路径（代理、独立的 gradle 缓存目录等）写进 `scripts/build-apk.local.sh`（Windows 用 `scripts/build-apk.local.bat`）—— 该文件已被 `.gitignore` 忽略，不会进仓库。
 
 用 Android Studio 的话，直接 **Build → Generate Signed App Bundle / APK** 也一样。
 
-> **签名**：本地 `./gradlew assembleRelease` 默认用 Android 通用 debug 证书签名 —— 能装，但任何人用同一把公钥签同名包都能覆盖安装，**不要这样分发**。仓库的 CI 走 `scripts/inject-signing.js`：只要配好四个仓库 Secret（`KEYSTORE_BASE64` / `KEYSTORE_PASSWORD` / `KEY_ALIAS` / `KEY_PASSWORD`），构建时就会把自有证书注入 release 变体；没配则退回 debug 证书并打警告。**keystore 永远不要提交进仓库。**
+> **签名**：本地构建出来的 release APK 会由 `scripts/apply-release-signing.js` 自动绑定仓库里的固定证书（`signing/shadow-cast.keystore`），签名与 Release 页上的包完全一致 —— 所以**本地打的包可以直接覆盖安装到手机上**，不会丢数据，也不用卸载。
 >
-> 本项目是开源软件，**默认就用 debug 证书**：Release 页上的 APK 供人体验与二次分发；要上架应用商店，请用你自己的 keystore 重新签名。
+> ⚠️ 但也正因如此：**不要用本地打的包对外分发**。任何人都能用仓库里这把公开证书签出能覆盖安装的包。
 >
-> ⚠️ **但请务必把上面这条和「直接下载安装」里的签名说明一起看**：Release 页上的包一旦换了证书，所有已安装用户都会升级失败，只能卸载重装、数据清空。本仓库的既定策略是**永久冻结在现有 debug 证书**上，所以**不要**配置 `KEYSTORE_BASE64` 等 Secret。自建分发（换自己的包名 / 自己的 keystore）不受此限。
+> CI 侧还有一层：`scripts/inject-signing.js` 会优先用四个仓库 Secret（`KEYSTORE_BASE64` / `KEYSTORE_PASSWORD` / `KEY_ALIAS` / `KEY_PASSWORD`）注入的私有证书；没配这些 Secret 时，才回退到仓库里的固定证书。**本项目默认不要配这些 Secret** —— 那会让 Release 页的包换证书，等于让所有现有用户卸载重装、数据清空。要上架应用商店，请用你自己的 keystore 重新签名。
+>
+> CI 还会用 `apksigner verify --print-certs` 核对产物证书的 SHA-256 是否等于 `fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c`，不等就直接让构建失败 —— 换证书这件事在 CI 里过不去。
 
 ### 命令行构建踩坑
 
@@ -192,10 +198,14 @@ vitest.config.ts          测试配置（node 环境，只收 src/**/*.test.ts�
 scripts/
   build-apk.sh            命令行打 release APK（Linux / macOS / Git Bash）
   build-apk.bat           命令行打 release APK（Windows）
-  inject-signing.js       往生成的 build.gradle 里注入 release 签名配置
+  apply-release-signing.js  把仓库内固定证书绑到生成的 build.gradle 的 release 变体
+  inject-signing.js       往生成的 build.gradle 里注入 release 签名配置（CI 私有证书）
+  check-version.js        版本号一致性检查（package.json / app.json / 生成的 build.gradle）
   link-node-modules.bat   把 node_modules 移到短路径并联接回来（解决 260 字符限制）
   patch-sdk-ninja.bat     给 SDK 的 ninja.exe 打长路径补丁
   longpath-manifest.xml   上面那个脚本用的 manifest
+signing/
+  shadow-cast.keystore    发布用固定证书（公开证书，非隐私密钥；别名/口令见 README）
 ```
 
 `src/lib/` 下的模块刻意不 import `react-native`：这样测试能在 node 环境里直接跑，
@@ -223,7 +233,7 @@ scripts/
 | `app.json` | `expo.android.versionCode`（**整数，只能变大**） |
 | `package.json` | `version`（必须与 `expo.version` 相同） |
 
-Android 拒绝安装 versionCode 不比旧包大的 APK（`INSTALL_FAILED_VERSION_DOWNGRADE`），而用户此时只能卸载重装 —— 数据一并清空。CI 里的 `scripts/check-version.js` 会拦下漏改：它比对 `package.json` 与 `app.json` 的版本是否一致，并用上一个 tag 的 versionCode 要求严格递增，任一不过直接失败。
+Android 拒绝安装 versionCode 不比旧包大的 APK（`INSTALL_FAILED_VERSION_DOWNGRADE`），而用户此时只能卸载重装 —— 数据一并清空。CI 里的 `scripts/check-version.js` 会拦下漏改：它比对 `package.json` 与 `app.json` 的版本是否一致、用上一个 tag 的 versionCode 要求严格递增、并检查生成的 `android/app/build.gradle` 里的 `versionCode` / `versionName` 与 `app.json` 一致（原生工程是 prebuild 出来的，忘了重生成就会带着旧 versionCode 打进去），任一不过直接失败。
 
 **2. 改表结构必须写迁移**
 

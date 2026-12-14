@@ -35,3 +35,9 @@ scripts/build-apk.local.bat
 *.keystore
 *.jks
 keystore.properties
+
+# ...except this one. It holds the certificate every released APK is signed
+# with, so it MUST be in the repository: a build on any machine has to
+# reproduce the exact same key, otherwise users cannot upgrade in place.
+# It is a *public* release certificate, not a private secret (see README).
+!signing/shadow-cast.keystore

@@ -1,5 +1,12 @@
-import { clearAll, deleteCard, listCards } from './database'
-import { clearPhotosDir, listOrphanPhotoFiles, removePhoto } from './photo'
+import { clearAll, deleteCard, listCardsWithParseIssues } from './database'
+import {
+  clearPhotosDir,
+  listOrphanPhotoFiles,
+  moveToTrash,
+  purgeExpiredTrash,
+  removePhoto,
+  restoreFromTrash,
+} from './photo'
 import type { Card } from './types'
 
 /**
@@ -21,6 +28,30 @@ function collectReferencedPaths(cards: Card[]): Set<string> {
     }
   }
   return referenced
+}
+
+/**
+ * 读全库，得到「保留集合」以及「有没有卡片的 photoPaths 是未知的」。
+ *
+ * `unknown` 为 true 时，调用方**必须**放弃删除任何照片文件：
+ * 有一张卡片的 `photoPaths` 解析失败（字段被截断 / 被写坏），
+ * 我们就不知道它引用了哪些文件；此时任何「看起来没人引用」的文件
+ * 都有可能是它正在用的，删掉就是在赌用户没点过那张卡。
+ *
+ * 这比「把未知卡片当没有照片」安全得多——代价只是多占一点磁盘，
+ * 而误删的代价是用户永久丢失照片。
+ */
+function readReferencedState(): {
+  referenced: Set<string>;
+  unknown: boolean;
+  cardCount: number;
+} {
+  const { cards, unknownPhotoPathCardIds } = listCardsWithParseIssues()
+  return {
+    referenced: collectReferencedPaths(cards),
+    unknown: unknownPhotoPathCardIds.length > 0,
+    cardCount: cards.length,
+  }
 }
 
 /**
@@ -56,8 +87,13 @@ export async function deleteCardWithPhotos(id: string): Promise<Card | null> {
     return null
   }
   // 记录已经删了，这里查到的就是「别的卡片」的引用。
-  const stillReferenced = collectReferencedPaths(listCards())
-  await removeUnreferencedPhotos(deleted.photoPaths, stillReferenced)
+  const state = readReferencedState()
+  // 有未知卡片 → 它的文件可能正是这几张里的一张，本次不删任何文件。
+  // 这和清扫是同一条规则：宁可文件多占一点，也不能把在用的照片删掉。
+  if (state.unknown) {
+    return deleted
+  }
+  await removeUnreferencedPhotos(deleted.photoPaths, state.referenced)
   return deleted
 }
 
@@ -82,7 +118,12 @@ export async function clearAllWithPhotos(): Promise<void> {
  */
 export async function removePhotoIfUnreferenced(path: string): Promise<void> {
   try {
-    const referenced = collectReferencedPaths(listCards())
+    const state = readReferencedState()
+    // 有未知卡片 → 我们不知道它是不是在用这张照片，不删。
+    if (state.unknown) {
+      return
+    }
+    const referenced = state.referenced
     if (referenced.has(path)) {
       return
     }
@@ -98,26 +139,74 @@ export async function removePhotoIfUnreferenced(path: string): Promise<void> {
 }
 
 /**
- * 清扫孤儿照片：photos/ 里存在、但没有任何卡片引用的文件全部删掉。
+ * 清扫孤儿照片：photos/ 里存在、但没有任何卡片引用的文件移进回收站，
+ * 回收站里过了宽限期（7 天）的文件真删掉。
  *
  * 只在 App 启动时调用。**不要在新建页的导入流程里调**——那时候照片刚落盘、
  * 卡片还没保存，一清扫就会把用户刚选的照片删掉。
+ *
+ * 三道闸门（每道都可能是「本次一个文件都不删」）：
+ *
+ * 1. **查库失败**（`listCards()` 抛错）→ 什么都不删。
+ *    查不到引用集合就等于把整个 photos/ 当孤儿，那是删库级别的数据丢失。
+ * 2. **库里 0 张卡片** → 什么都不删。
+ *    「库里空了」有两种可能：用户真的清空了数据，或者库读出来是空的但
+ *    文件还在（比如换机、库被系统回收、查询被截断）。这两种可能长得一样，
+ *    分不出来时一律按后者处理——多占一点磁盘，错了只是清一次回收站。
+ * 3. **有卡片的 photoPaths 解析失败（未知）** → 什么都不删。
+ *    我们不知道那张卡片引用了哪些文件，它正在用的照片可能正躺在候选名单里。
+ *
+ * 宽限期：孤儿文件不会立刻消失，先 `move` 进 `photos/.trash/`，
+ * 满 7 天（`ORPHAN_GRACE_MS`）才真删。理由见 `src/photo.ts` 的 `moveToTrash`。
+ * 每次清扫还会先做一次「还原」：回收站里如果有文件仍被某张卡片引用，
+ * 把它搬回 photos/（说明上次判错了，照片别丢）。
+ *
+ * 返回值语义：**本次处理的文件数**（移进回收站的 + 真删掉的）。
+ * 之前这个值是「删掉的文件数」，语义变了但方向一致（都是本次动过的文件数），
+ * 调用方（`app/_layout.tsx`）只拿它当日志用，不影响行为。
  *
  * 失败静默：清扫是纯粹的磁盘回收，扫不动最多是继续占着空间，
  * 绝不该让 App 起不来。
  */
 export async function sweepOrphanPhotos(): Promise<number> {
   try {
-    const referenced = collectReferencedPaths(listCards())
-    const orphans = listOrphanPhotoFiles(Array.from(referenced))
+    // 闸门 1 + 3：查库失败 / 有未知卡片。
+    // `readReferencedState()` 抛错时整个清扫放弃（catch 返回 0）。
+    const state = readReferencedState()
+
+    // 闸门 2：库里一张卡片都没有 → 本次不删任何文件。
+    // 注意判据是「卡片数」而不是「引用集合大小」：一张没有照片的卡片
+    // 也会让引用集合为空，但那不代表库里空了。
+    if (state.cardCount === 0) {
+      return 0
+    }
+
+    // 闸门 3：有未知卡片 → 本次不删任何文件。
+    if (state.unknown) {
+      return 0
+    }
+
+    const referenced = Array.from(state.referenced)
+
+    // 先还原：回收站里仍被引用的文件说明上次判错了，搬回来。
+    await restoreFromTrash(referenced)
+
+    // 再回收：把没人引用的文件移进回收站（不是直接删）。
+    // `unknownPhotoPaths` 再显式传一次：即使上面的闸门将来被改动，
+    // 这一层也会在「有未知卡片」时返回空数组（一个文件都不删）。
+    const orphans = listOrphanPhotoFiles(referenced, { unknownPhotoPaths: state.unknown })
+    let handled = 0
     for (const uri of orphans) {
-      try {
-        await removePhoto(uri)
-      } catch {
-        // 单个文件删不掉就跳过，下次启动再试。
+      const moved = await moveToTrash(uri)
+      if (moved) {
+        handled += 1
       }
     }
-    return orphans.length
+
+    // 最后清回收站：过了 7 天的文件真删。
+    handled += purgeExpiredTrash()
+
+    return handled
   } catch {
     return 0
   }

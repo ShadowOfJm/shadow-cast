@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Alert, StyleSheet, Text, useWindowDimensions, View } from 'react-native'
+import { StyleSheet, Text, useWindowDimensions, View } from 'react-native'
 import { router, useLocalSearchParams } from 'expo-router'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { getCard, saveCard } from '../../src/database'
@@ -8,6 +8,7 @@ import { removePhotoIfUnreferenced } from '../../src/cardService'
 import type { Card } from '../../src/types'
 import { CardForm, MAX_PHOTOS } from '../../src/components/CardForm'
 import type { CardFormValues } from '../../src/components/CardForm'
+import { Dialog } from '../../src/components/Dialog'
 import { colors, fontSize, spacing } from '../../src/theme'
 
 /**
@@ -27,6 +28,8 @@ export default function EditCardScreen() {
   const bottomPadding = insets.bottom + spacing.xxl
   // 和新建页保持同一个宽度口径，否则同一个表单在两个页面里预览大小不同
   const cardWidth = Math.min(windowWidth - spacing.lg * 2, 480)
+  // 照片导入失败的提示（校验提示在 CardForm 内部，两页一致）
+  const [importError, setImportError] = useState<string | null>(null)
 
   useEffect(() => {
     setCard(getCard(id))
@@ -51,7 +54,7 @@ export default function EditCardScreen() {
     const uris = await pickImages(MAX_PHOTOS - currentCount)
     const added = await importPhotos(uris)
     if (added.length === 0 && uris.length > 0) {
-      Alert.alert('导入失败', '所选照片无法读取，请换几张试试')
+      setImportError('所选照片无法读取，请换几张试试')
     }
     return added
   }, [])
@@ -77,18 +80,6 @@ export default function EditCardScreen() {
   const onSubmit = useCallback(
     (values: CardFormValues) => {
       if (!card) return
-      if (!values.weather) {
-        Alert.alert('请选择天气')
-        return
-      }
-      if (!values.mood) {
-        Alert.alert('请选择心情')
-        return
-      }
-      if (!values.caption.trim()) {
-        Alert.alert('请填写一句话')
-        return
-      }
       // id 与 createdAt 用原卡片的：这就是「编辑」而不是「另存为」
       saveCard({
         id: card.id,
@@ -143,6 +134,13 @@ export default function EditCardScreen() {
         onAddPhotos={onAddPhotos}
         onRemovePhoto={onRemovePhoto}
         bottomPadding={bottomPadding}
+      />
+      <Dialog
+        visible={importError !== null}
+        title="导入失败"
+        message={importError ?? undefined}
+        actions={[{ label: '知道了' }]}
+        onRequestClose={() => setImportError(null)}
       />
     </View>
   )
