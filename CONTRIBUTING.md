@@ -38,6 +38,7 @@ refactor: 把日历网格抽到 src/lib/date.ts
 
 ```bash
 npm run typecheck
+npm test
 ```
 
 如果改了构建相关的东西，也跑一次 `scripts/build-apk.sh`（见 [docs/build-windows.md](docs/build-windows.md)）。
@@ -56,6 +57,6 @@ npm run typecheck
 
 ## 签名
 
-仓库的 CI 用 Android 通用 debug 证书给 Release APK 签名，这是开源项目的标准做法。**keystore 永远不要提交进仓库**（`.gitignore` 已经挡掉了 `*.keystore` / `*.jks` / `keystore.properties`）。
+仓库的 Release APK 统一用一把**固定的公开证书**签名，证书文件 `signing/shadow-cast.keystore` **必须提交进仓库**（`.gitignore` 已为它显式放行）。这不是疏忽：Android 只允许同签名的包覆盖安装，证书一旦变化，所有现有用户升级时都会撞 `INSTALL_FAILED_UPDATE_INCOMPATIBLE`，只能卸载重装 —— 而卸载会清空本地卡片与照片。详见 [README 的签名章节](README.md)（「签名（重要，请勿更改）」一节）。
 
-想要带自有证书的构建，配好这四个仓库 Secret 即可：`KEYSTORE_BASE64` / `KEYSTORE_PASSWORD` / `KEY_ALIAS` / `KEY_PASSWORD`。CI 会通过 `scripts/inject-signing.js` 自动注入。
+因此**不要**配置 `KEYSTORE_BASE64` 等签名 Secret，也不要换成自己的 keystore —— 项目刻意不提供「换私有证书」的入口。改签名等价于让所有用户清空一次数据。

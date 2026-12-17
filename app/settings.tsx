@@ -9,7 +9,7 @@ import { getSetting, setSetting } from '../src/database'
 import { getStorageHealth } from '../src/storageHealth'
 import type { StorageHealth } from '../src/storageHealth'
 import { CITIES, getCity } from '../src/lib/cities'
-import { CITY_SETTING_KEY } from '../src/hooks/useSunTimes'
+import { CITY_SETTING_KEY } from '../src/lib/settingKeys'
 import { formatBytes } from '../src/lib/feedback'
 import { Dialog } from '../src/components/Dialog'
 import { showToast } from '../src/components/Toast'
@@ -331,9 +331,19 @@ export default function SettingsScreen() {
             variant: 'danger',
             onPress: () => {
               void (async () => {
-                await clearAllWithPhotos()
-                showToast('已清空')
-                refreshHealth()
+                try {
+                  await clearAllWithPhotos()
+                  showToast('已清空')
+                } catch (e) {
+                  const reason = e instanceof Error ? e.message : String(e)
+                  // 目录删除失败时服务层原样抛错、库一动不动，提示用户重试。
+                  setBackupError({
+                    title: '清空失败',
+                    message: `删除照片文件失败，数据未改动，请重试：${reason}`,
+                  })
+                } finally {
+                  refreshHealth()
+                }
               })()
             },
           },

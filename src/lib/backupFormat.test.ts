@@ -6,6 +6,8 @@ import {
   HEADER_SIZE,
   decodeBackup,
   encodeBackup,
+  encodeBackupHeader,
+  sha256Hex,
   type BackupCardEntry,
   type BackupManifest,
 } from './backupFormat';
@@ -115,8 +117,8 @@ describe('encodeBackup / decodeBackup', () => {
     expect(decoded.photos.get('a.jpg')).toEqual(photoA);
     expect(decoded.photos.get('b.jpg')).toEqual(photoB);
     expect(decoded.manifest.photos).toEqual([
-      { name: 'a.jpg', offset: 0, length: photoA.length },
-      { name: 'b.jpg', offset: photoA.length, length: photoB.length },
+      { name: 'a.jpg', offset: 0, length: photoA.length, checksum: sha256Hex(photoA) },
+      { name: 'b.jpg', offset: photoA.length, length: photoB.length, checksum: sha256Hex(photoB) },
     ]);
     expect(decoded.manifest.cards[0].photoPaths).toEqual(['a.jpg', 'b.jpg']);
   });
@@ -162,6 +164,68 @@ describe('encodeBackup / decodeBackup', () => {
     );
     expect(decoded.manifest.cards[0].caption).toBe('今天 🌇 的云很好');
     expect(decoded.manifest.cards[0].location).toBe('杭州·西湖');
+  });
+
+  it('settings（城市）往返；缺字段时走兼容分支', () => {
+    const withSettings = manifest({ settings: { city: 'beijing' } });
+    const decoded = decodeBackup(encodeBackup(withSettings, new Map()));
+    expect(decoded.manifest.settings).toEqual({ city: 'beijing' });
+
+    // v1 风格：清单里没有 settings 字段，解码不应抛错
+    const legacy = { ...manifest(), settings: undefined };
+    const json = JSON.stringify(legacy);
+    const bytes = new TextEncoder().encode(json);
+    const legacyDecoded = decodeBackup(
+      concat(header('SCBK', BACKUP_VERSION, bytes.length), bytes)
+    );
+    expect(legacyDecoded.manifest.settings).toBeUndefined();
+  });
+
+  it('v1 备份（缺 checksum / settings）仍能读取', () => {
+    const photo = new Uint8Array([1, 2, 3, 4]);
+    const legacyManifest = {
+      version: 1,
+      createdAt: 1734200000000,
+      cards: [card()],
+      photos: [{ name: 'a.jpg', offset: 0, length: photo.length }],
+    };
+    const json = JSON.stringify(legacyManifest);
+    const bytes = new TextEncoder().encode(json);
+    const decoded = decodeBackup(concat(header('SCBK', 1, bytes.length), bytes, photo));
+    expect(decoded.manifest.version).toBe(1);
+    expect(decoded.photos.get('a.jpg')).toEqual(photo);
+    expect(decoded.manifest.photos[0].checksum).toBeUndefined();
+  });
+
+  it('照片条目带正确校验和时通过；篡改字节会被拒绝', () => {
+    const photo = new Uint8Array([0xff, 0xd8, 0x01, 0x02]);
+    const m = manifest({
+      photos: [{ name: 'a.jpg', offset: 0, length: photo.length, checksum: sha256Hex(photo) }],
+    });
+    const encoded = encodeBackup(m, new Map([['a.jpg', photo]]));
+    expect(decodeBackup(encoded).photos.get('a.jpg')).toEqual(photo);
+
+    // 翻转照片区一个字节，清单里的校验和不变 → 解码必须拒绝
+    const broken = encoded.slice();
+    broken[broken.length - 1] ^= 0xff;
+    expect(() => decodeBackup(broken)).toThrow(/校验和/);
+  });
+
+  it('encodeBackupHeader + 逐照片追加字节 = 完整可解码的备份', () => {
+    const photoA = new Uint8Array([1, 2, 3]);
+    const photoB = new Uint8Array([4, 5]);
+    const m = manifest({
+      photos: [
+        { name: 'a.jpg', offset: 0, length: photoA.length, checksum: sha256Hex(photoA) },
+        { name: 'b.jpg', offset: 0, length: photoB.length, checksum: sha256Hex(photoB) },
+      ],
+    });
+    const { header, entries } = encodeBackupHeader(m);
+    expect(entries.map((e) => e.offset)).toEqual([0, 3]);
+    const full = concat(header, photoA, photoB);
+    const decoded = decodeBackup(full);
+    expect(decoded.photos.get('a.jpg')).toEqual(photoA);
+    expect(decoded.photos.get('b.jpg')).toEqual(photoB);
   });
 });
 
@@ -229,6 +293,46 @@ describe('decodeBackup 的拒绝路径', () => {
     expect(encoded.length).toBeGreaterThan(0);
   });
 
+  it('偏移不连续（有缝）时拒绝', () => {
+    const photoA = new Uint8Array([1, 2]);
+    const photoB = new Uint8Array([3, 4]);
+    const json = JSON.stringify({
+      ...manifest(),
+      photos: [
+        { name: 'a.jpg', offset: 0, length: photoA.length },
+        // 正确应是 offset=2；这里人为留了 1 字节缝，再加一个尾字节凑总长度
+        { name: 'b.jpg', offset: 3, length: photoB.length },
+      ],
+    });
+    const bytes = new TextEncoder().encode(json);
+    const bad = concat(header('SCBK', BACKUP_VERSION, bytes.length), bytes, photoA, new Uint8Array([9]), photoB);
+    expect(() => decodeBackup(bad)).toThrow(/偏移|对不上|字节数.*不符/);
+  });
+
+  it('照片名重复时拒绝', () => {
+    const photo = new Uint8Array([1, 2]);
+    const json = JSON.stringify({
+      ...manifest(),
+      photos: [
+        { name: 'a.jpg', offset: 0, length: 1 },
+        { name: 'a.jpg', offset: 1, length: 1 },
+      ],
+    });
+    const bytes = new TextEncoder().encode(json);
+    const bad = concat(header('SCBK', BACKUP_VERSION, bytes.length), bytes, photo);
+    expect(() => decodeBackup(bad)).toThrow(/重复/);
+  });
+
+  it('负数 offset 时拒绝', () => {
+    const json = JSON.stringify({
+      ...manifest(),
+      photos: [{ name: 'a.jpg', offset: -1, length: 2 }],
+    });
+    const bytes = new TextEncoder().encode(json);
+    const bad = concat(header('SCBK', BACKUP_VERSION, bytes.length), bytes, new Uint8Array([1, 2]));
+    expect(() => decodeBackup(bad)).toThrow(/offset|非负/);
+  });
+
   it('清单结构不合法（cards 不是数组 / 字段类型不对）', () => {
     const badCards = new TextEncoder().encode(JSON.stringify({ ...manifest(), cards: 'nope' }));
     expect(() => decodeBackup(concat(header('SCBK', BACKUP_VERSION, badCards.length), badCards))).toThrow(
@@ -250,6 +354,23 @@ describe('decodeBackup 的拒绝路径', () => {
     // 字节里有 b.jpg，清单里没有
     expect(() => encodeBackup(manifest(), new Map([['b.jpg', new Uint8Array([1])]]))).toThrow(
       /不一致/
+    );
+  });
+});
+
+describe('sha256Hex 固定向量', () => {
+  // 编码→解码的往返测试两端用的是同一个函数，函数本身错了也测不出来。
+  // 这里用标准答案钉住实现，与 App 端 expo-file-system file.digest('SHA-256')
+  // 的 lowercase hex 口径保持一致。
+  it('SHA-256("abc")', () => {
+    expect(sha256Hex(new TextEncoder().encode('abc'))).toBe(
+      'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'
+    );
+  });
+
+  it('SHA-256("")', () => {
+    expect(sha256Hex(new Uint8Array(0))).toBe(
+      'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
     );
   });
 });

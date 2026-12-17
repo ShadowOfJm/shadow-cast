@@ -5,9 +5,7 @@ import { getCity } from '../lib/cities'
 import { computeSunTimes } from '../lib/sun'
 import type { SunTimes } from '../lib/sun'
 import { parseDisplayDate } from '../lib/date'
-
-/** settings 表里存城市 id 的键。只在设置页写、这里读，写成常量避免两处拼错 */
-export const CITY_SETTING_KEY = 'city'
+import { CITY_SETTING_KEY } from '../lib/settingKeys'
 
 export interface SunTimesState {
   /** 算不出来（没选城市 / 日期非法 / 极昼极夜）时为 null，卡片据此整条弧线不渲染 */

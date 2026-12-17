@@ -17,15 +17,33 @@
  *    备份清单里只存**文件名**，恢复时用本机 `photosDir()` 重新拼 uri。
  */
 import { Directory, File, Paths } from 'expo-file-system';
+import { FileMode } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 
-import { deleteCard, getCard, listCards, saveCard } from './database';
+import {
+  deleteCard,
+  getCard,
+  getSetting,
+  listCards,
+  listCardsWithParseIssues,
+  saveCards,
+  setSetting,
+} from './database';
 import { photosDir } from './photosDir';
-import { THUMB_SUFFIX } from './lib/photoPath';
+import { THUMB_SUFFIX, fileNameCandidates } from './lib/photoPath';
+import { bytesEqual, isSafePhotoName, splitName } from './lib/photoName';
+import { randomSuffix } from './lib/id';
+import { CITY_SETTING_KEY } from './lib/settingKeys';
+import {
+  ensureThumbnailForRestoredPhoto,
+  hasPhotosReadyTimedOut,
+  whenPhotosReady,
+  withPhotosBusyLock,
+} from './photo';
 import {
   BACKUP_VERSION,
   decodeBackup,
-  encodeBackup,
+  encodeBackupHeader,
   type BackupCardEntry,
   type BackupManifest,
   type BackupPhotoEntry,
@@ -44,56 +62,6 @@ const BACKUP_FILE_SUFFIX = '.scbackup';
  * 保证「有些文件管理器把未知类型报成别的」时用户仍然选得到这个文件。
  */
 const BACKUP_MIME_TYPES = ['application/octet-stream', '*/*'];
-
-/**
- * 备份里出现的文件名是否安全。
- *
- * 备份文件是**外部输入**（用户可能从别处拿了一个 .scbackup），文件名里如果带
- * `/` 或 `..`，拼出来的路径就会跑到 photos/ 外面去，把文件写到别的地方。
- * 所以只接受「一段普通文件名」。
- */
-function isSafePhotoName(name: string): boolean {
-  if (!name || name === '.' || name === '..') {
-    return false;
-  }
-  return !name.includes('/') && !name.includes('\\') && !name.includes('\0');
-}
-
-/**
- * 取路径最后一段（文件名）。
- *
- * 与 `src/photo.ts` 的 `getFileName` 同一套口径：目录列举和卡片里存的路径
- * 判等时只看文件名，因为 `list()` 返回的 uri 与 `new File()` 拼出来的 uri
- * 在父路径规范化上可能不一致。
- *
- * 卡片里的 uri 是百分号编码过的（文件名含特殊字符时会编码），
- * 所以这里同时给出「原样」与「解码后」两个候选名，由调用方去目录里试。
- */
-function fileNameCandidates(path: string): string[] {
-  const raw = path.slice(path.lastIndexOf('/') + 1);
-  try {
-    const decoded = decodeURIComponent(raw);
-    return decoded === raw ? [raw] : [decoded, raw];
-  } catch {
-    // 百分号编码坏了（不是合法的转义）：只能用原样。
-    return [raw];
-  }
-}
-
-/** 拆出「主名」与「扩展名」，用于生成改名避让后的文件名。 */
-function splitName(name: string): { base: string; ext: string } {
-  const dot = name.lastIndexOf('.');
-  // 点必须属于最后一段文件名才是扩展名（`a.b/c` 里的 `.b` 不是）。
-  if (dot > 0) {
-    return { base: name.slice(0, dot), ext: name.slice(dot) };
-  }
-  return { base: name, ext: '' };
-}
-
-/** 生成短随机串，用在改名避让的文件名里。 */
-function randomSuffix(): string {
-  return Math.random().toString(36).slice(2, 8);
-}
 
 /** 备份文件名里的时间戳（本地时间 `YYYYMMDD-HHmm`）。 */
 function timestampForFileName(date: Date): string {
@@ -128,7 +96,15 @@ export async function exportBackup(): Promise<{
   cardCount: number;
   photoCount: number;
 }> {
-  const cards = listCards();
+  // 用带解析状态的接口：photoPaths 损坏的卡片会被单独报出来，
+  // 不能静默当成「没照片」导出（那会让用户以为备份完整，实际少了一堆引用）。
+  // 这里仍只导出能解析的引用；未知卡片会在结果里通过控制台提示。
+  const { cards, unknownPhotoPathCardIds } = listCardsWithParseIssues();
+  if (unknownPhotoPathCardIds.length > 0) {
+    console.warn(
+      `备份导出：${unknownPhotoPathCardIds.length} 张卡片的照片引用无法解析，这些卡片的照片未纳入备份`
+    );
+  }
 
   // 1. 收集要备份的照片文件名（按文件名去重）。
   //    卡片里存的是 uri（可能百分号编码），这里按「解码后的名字 / 原样的名字」
@@ -159,10 +135,12 @@ export async function exportBackup(): Promise<{
     }
   }
 
-  // 2. 读原始字节。读不到的（文件已丢失）跳过，不进备份。
-  const photoBytes = new Map<string, Uint8Array>();
+  // 2. 不读字节：只记录哪些照片可读以及它们的字节数 / 校验和。
+  //    流式导出时再逐张读盘，避免几十上百 MB 的照片字节全堆在 Map 里，
+  //    又被调用方再拼一份整包（峰值约 2× 备份体积）。
+  const photoMeta = new Map<string, { length: number; checksum: string }>();
   for (const name of resolved.values()) {
-    if (!name || photoBytes.has(name)) {
+    if (!name || photoMeta.has(name)) {
       continue;
     }
     try {
@@ -170,7 +148,9 @@ export async function exportBackup(): Promise<{
       if (!file.exists) {
         continue;
       }
-      photoBytes.set(name, await file.bytes());
+      // digest 走原生层流式计算，不把字节读进 JS 堆。
+      const checksum = await file.digest('SHA-256');
+      photoMeta.set(name, { length: file.size, checksum });
     } catch {
       // 单张照片读不出来不该让整次导出失败：备份少一张图，
       // 好过用户点了导出却什么都没发生。
@@ -179,11 +159,12 @@ export async function exportBackup(): Promise<{
 
   // 3. 组清单。照片条目按文件名排序，保证同一批照片每次导出的字节序一致
   //    （便于比对两个备份文件）。
-  const names = Array.from(photoBytes.keys()).sort();
+  const names = Array.from(photoMeta.keys()).sort();
   const photos: BackupPhotoEntry[] = names.map((name) => ({
     name,
     offset: 0,
-    length: photoBytes.get(name)!.length,
+    length: photoMeta.get(name)!.length,
+    checksum: photoMeta.get(name)!.checksum,
   }));
   const backedUp = new Set(names);
   const backupCards: BackupCardEntry[] = cards.map((card) => ({
@@ -205,30 +186,48 @@ export async function exportBackup(): Promise<{
     ),
     createdAt: card.createdAt,
   }));
+  // 设置（城市）：v1 备份丢掉它，恢复后日光弧线就没了。
+  const allSettings: Record<string, string> = {};
+  const city = getSetting(CITY_SETTING_KEY);
+  if (city !== null) {
+    allSettings[CITY_SETTING_KEY] = city;
+  }
 
   const manifest: BackupManifest = {
     version: BACKUP_VERSION,
     createdAt: Date.now(),
     cards: backupCards,
     photos,
+    settings: allSettings,
   };
 
-  // 4. 编码 + 写到 cache 目录。
-  const bytes = encodeBackup(manifest, photoBytes);
+  // 4. 流式写盘：先写「文件头 + 清单」，再逐张照片从磁盘读出来追加。
+  //    全程内存里只有一张照片的字节，不再有一份「整包」副本。
+  const { header } = encodeBackupHeader(manifest);
   const fileName = `${BACKUP_FILE_PREFIX}${timestampForFileName(new Date())}${BACKUP_FILE_SUFFIX}`;
   const target = new File(Paths.cache, fileName);
-  await target.write(bytes);
+  const handle = target.open(FileMode.Truncate);
+  try {
+    handle.writeBytes(header);
+    for (const name of names) {
+      const bytes = await new File(dir, name).bytes();
+      handle.writeBytes(bytes);
+    }
+  } finally {
+    handle.close();
+  }
+  const targetUri = target.uri;
 
   // 5. 交系统分享。
   //    **不删这个临时文件**：Android 上分享方是把 cache 里的文件通过
   //    FileProvider 暴露给接收方的，删早了接收方可能读到空文件。
   //    cache 目录由系统自己回收。
-  await Sharing.shareAsync(target.uri, {
+  await Sharing.shareAsync(targetUri, {
     mimeType: 'application/octet-stream',
     dialogTitle: '导出备份',
   });
 
-  return { uri: target.uri, cardCount: cards.length, photoCount: photoBytes.size };
+  return { uri: targetUri, cardCount: cards.length, photoCount: photoMeta.size };
 }
 
 /** 导入结果。`restored` 是新写入库的卡片数，`skipped` 是本机已有而跳过的卡片数。 */
@@ -261,19 +260,6 @@ function resolveTemplate(template: string): TemplateName {
   return (TEMPLATE_NAMES as readonly string[]).includes(template)
     ? (template as TemplateName)
     : 'minimal';
-}
-
-/** 字节是否完全相同。 */
-function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
-  if (a.length !== b.length) {
-    return false;
-  }
-  for (let i = 0; i < a.length; i += 1) {
-    if (a[i] !== b[i]) {
-      return false;
-    }
-  }
-  return true;
 }
 
 /**
@@ -320,6 +306,19 @@ async function resolvePhotoTarget(
  * 这个代价不值得冒。
  */
 export async function importBackup(): Promise<ImportBackupResult> {
+  // 启动清扫可能还在跑：先等就绪门控，再全程持有与 sweep 互斥的忙锁。
+  // 5s 兜底超时后门控不再可靠（清扫可能仍在运行），此时必须靠锁兜底；
+  // 锁覆盖「写照片 + 写卡片」整段，杜绝恢复出空白卡片（数据1 / 低15）。
+  await whenPhotosReady()
+  if (hasPhotosReadyTimedOut()) {
+    console.warn('恢复备份：启动清扫可能仍在进行，已进入互斥等待');
+  }
+
+  return withPhotosBusyLock(() => importBackupLocked())
+}
+
+/** 实际恢复逻辑：调用方已持有与启动清扫互斥的忙锁。 */
+async function importBackupLocked(): Promise<ImportBackupResult> {
   // 1. 选文件。用户取消**不算错误**，返回全 0。
   const picked = await File.pickFileAsync({ mimeTypes: BACKUP_MIME_TYPES });
   if (picked.canceled || !picked.result) {
@@ -338,6 +337,15 @@ export async function importBackup(): Promise<ImportBackupResult> {
     throw new Error(`恢复备份失败：文件校验不通过，没有导入任何数据。原因：${reason}`);
   }
   const { manifest, photos } = decoded;
+
+  // v2 备份带 settings：恢复城市（缺字段走兼容分支，保留本机设置）。
+  if (manifest.settings && typeof manifest.settings.city === 'string') {
+    try {
+      setSetting(CITY_SETTING_KEY, manifest.settings.city);
+    } catch {
+      // 设置写失败不该让整次卡片恢复回滚：城市可重选，卡片不可再生。
+    }
+  }
 
   // 3. 决定要恢复哪些卡片：按 id 合并，本机已有的跳过。
   const existingIds = new Set(listCards().map((card) => card.id));
@@ -435,9 +443,12 @@ export async function importBackup(): Promise<ImportBackupResult> {
       const file = new File(dir, target.finalName);
       await file.write(photoBytes);
       writtenFiles.push(file);
+      // 落盘后补缩略图（备份只含原图）：复用「缺缩略图才补生成」的同一条路径。
+      await ensureThumbnailForRestoredPhoto(file.uri);
     }
 
-    // 6. 写库（逐行写，不碰 .db 文件本身）。
+    // 6. 写库：全部放进一次事务（由 saveCards 保证），中途失败整体回滚。
+    const cardsToSave: Card[] = [];
     for (const backupCard of toRestore) {
       const photoPaths = backupCard.photoPaths
         .map((name) => finalNames.get(name))
@@ -454,9 +465,10 @@ export async function importBackup(): Promise<ImportBackupResult> {
         photoPaths,
         createdAt: backupCard.createdAt,
       };
-      saveCard(card);
+      cardsToSave.push(card);
       savedCardIds.push(card.id);
     }
+    saveCards(cardsToSave);
   } catch (error) {
     rollback();
     const reason = error instanceof Error ? error.message : String(error);

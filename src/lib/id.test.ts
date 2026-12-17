@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { makeId } from './id';
+import { makeId, randomSuffix } from './id';
 
 /**
  * 本地主键的用例。
@@ -52,5 +52,21 @@ describe('makeId', () => {
       expect(id).toBe(id.toLowerCase());
       expect(id).toMatch(/^[0-9a-f-]+$/);
     }
+  });
+});
+
+describe('randomSuffix', () => {
+  it('输出 6 位小写 36 进制串（文件名避让段的固定形状）', () => {
+    for (let i = 0; i < 100; i++) {
+      expect(randomSuffix()).toMatch(/^[0-9a-z]{6}$/);
+    }
+  });
+
+  it('连续生成的重复概率可忽略（避让时最多试 20 次）', () => {
+    const seen = new Set<string>();
+    for (let i = 0; i < 500; i++) {
+      seen.add(randomSuffix());
+    }
+    expect(seen.size).toBeGreaterThan(490);
   });
 });

@@ -10,10 +10,9 @@
  * 只能卸载重装，卸载会连同 SQLite 和 photos/ 一起清掉，数据不可恢复。
  *
  * 所以证书必须**固定**：仓库里放一把 keystore，任何机器、任何时间构建，
- * 都用同一把公钥签名。scripts/inject-signing.js 是给 CI 注入「私有证书」
- * 用的（四个 Secret）；本脚本注入的是「公开的发布证书」。两者不冲突：
- * 先跑 inject-signing.js（若配了 Secret）再跑本脚本，本脚本只在
- * release signingConfig **还不存在**时补上，绝不覆盖 —— 私有证书优先。
+ * 都用同一把公钥签名。本脚本注入的就是这把「公开的发布证书」，不涉及
+ * 任何私有证书 / Secret —— 换证书会让所有用户无法覆盖安装升级，所以
+ * 这里刻意不提供那条路径。
  *
  * 用法：
  *   node scripts/apply-release-signing.js
@@ -22,9 +21,8 @@
  *   COMMIT_KEYSTORE_FILE  keystore 路径。默认用仓库内相对路径 ../../signing/shadow-cast.keystore
  *   COMMIT_KEYSTORE_PASSWORD / COMMIT_KEY_ALIAS / COMMIT_KEY_PASSWORD  口令与别名
  *
- * 注意这里刻意**不**复用 inject-signing.js 的 KEYSTORE_FILE / KEYSTORE_PASSWORD /
- * KEY_ALIAS / KEY_PASSWORD：那四个名字是 CI 用来注入**私有**证书的，
- * 同名会让本脚本误以为要签私有证书。两边各用各的变量名，互不干扰。
+ * 环境变量刻意用 COMMIT_ 前缀：与常见的 KEYSTORE_* 名字区分开，避免
+ * 有人误以为这里能传一把不同的证书进来。
  */
 const fs = require('fs')
 const path = require('path')
@@ -64,16 +62,20 @@ if (!fs.existsSync(keystorePath)) {
 
 let gradle = fs.readFileSync(gradlePath, 'utf8')
 
-// 已经有 release signingConfig（多半是 inject-signing.js 用私有证书注入了），
-// 不动它 —— 私有证书优先级更高，不能被公开证书顶掉。
+// 已经有 release signingConfig 就不动它 —— 不覆盖任何已有的签名配置。
 if (gradle.includes('signingConfigs.release')) {
   console.log('[apply-release-signing] release signingConfig 已存在，跳过')
   process.exit(0)
 }
 
-// release 变体现在指向的 signingConfig 名（一般是 debug）。先记下来，
+// release buildType 里现在指向的 signingConfig 名（一般是 debug）。先记下来，
 // 好知道要把哪一处替换成 signingConfigs.release。
-const releaseBlockPattern = /release \{\n(\s*)(?:(?:\/\/[^\n]*\n\s*)*)signingConfig signingConfigs\.(\w+)/
+//
+// 正则加固：expo 模板的缩进/换行为空格，但不同版本可能混入 \r\n、行尾空格、
+// 以及 `signingConfig signingConfigs.debug` 后面带注释。用 \s* 容忍空白与换行，
+// 用 [^\n]* 容忍行尾注释，并只在 buildTypes 的 release 块里找（不误伤 signingConfigs.release）。
+const releaseBlockPattern =
+  /(?:^|\n)\s*buildTypes\s*\{[\s\S]*?(?:^|\n)[ \t]*release\s*\{[\s\S]*?(?:^|\n)[ \t]*signingConfig\s+signingConfigs\.([A-Za-z_][\w]*)/m
 const anchor = gradle.match(releaseBlockPattern)
 if (!anchor) {
   console.error(
@@ -82,14 +84,18 @@ if (!anchor) {
   )
   process.exit(1)
 }
-const indent = anchor[1]
+const currentSigningConfig = anchor[1]
+const indent = '        ' // signingConfigs 块内使用的缩进（见下方 releaseConfig）
 
-// 把 release 变体指向新的 signingConfigs.release
+// 把 release buildType 指向新的 signingConfigs.release。
+// 用上面同一个健壮的 buildTypes 片段做替换，避免只凭一个宽松正则把别处的同名行改掉。
 gradle = gradle.replace(
-  new RegExp(
-    `(release \\{\\n\\s*(?:\\/\\/[^\\n]*\\n\\s*)*)signingConfig signingConfigs\\.${anchor[2]}`
-  ),
-  '$1signingConfig signingConfigs.release'
+  releaseBlockPattern,
+  (fullMatch) =>
+    fullMatch.replace(
+      /signingConfig\s+signingConfigs\.[A-Za-z_][\w]*/,
+      'signingConfig signingConfigs.release'
+    )
 )
 
 // 在 signingConfigs 块里追加 release 配置。
@@ -103,13 +109,27 @@ const releaseConfig = [
   `${indent}}`,
 ].join('\n')
 
-// 插到 signingConfigs 的 debug 配置之后。
-const signingAnchor = /(signingConfigs \{\s*\n\s*debug \{[\s\S]*?\n\s*\})/
+// 插到 signingConfigs 的 debug 配置之后。\s* 容忍 \r\n 与缩进差异。
+const signingAnchor = /(signingConfigs\s*\{[\s\S]*?debug\s*\{[\s\S]*?\n\s*\})/
 if (!signingAnchor.test(gradle)) {
   console.error('[apply-release-signing] ERROR: 找不到 signingConfigs.debug 块')
   process.exit(1)
 }
 gradle = gradle.replace(signingAnchor, `$1\n${releaseConfig}`)
+
+// 注入后断言：release buildType 必须真正指向 signingConfigs.release，
+// 且新的 signingConfigs.release 块确实写进了文件。regex 加固再多，升级 expo 模板后
+// 仍可能悄悄失配——到 Gradle 构建阶段才发现签名不对就太晚了（Users 会 INSTALL_FAILED_UPDATE_INCOMPATIBLE）。
+const verifyPattern =
+  /(?:^|\n)\s*buildTypes\s*\{[\s\S]*?(?:^|\n)[ \t]*release\s*\{[\s\S]*?(?:^|\n)[ \t]*signingConfig\s+signingConfigs\.release\b/m
+const verifies = gradle.match(verifyPattern) && /\n\s*release\s*\{\s*\n[\s\S]*?storeFile\s+file\(/.test(gradle)
+if (!verifies) {
+  console.error(
+    '[apply-release-signing] ERROR: 注入后校验失败 —— release buildType 未指向 ' +
+      `signingConfigs.release（原来指向 ${currentSigningConfig}），或 signingConfigs.release 块缺失。`
+  )
+  process.exit(1)
+}
 
 fs.writeFileSync(gradlePath, gradle)
 console.log(

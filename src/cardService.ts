@@ -6,6 +6,7 @@ import {
   purgeExpiredTrash,
   removePhoto,
   restoreFromTrash,
+  withPhotosBusyLock,
 } from './photo'
 import type { Card } from './types'
 
@@ -103,10 +104,15 @@ export async function deleteCardWithPhotos(id: string): Promise<Card | null> {
  * 这里用 `clearPhotosDir()` 整目录删而不是逐个文件删：清空之后没有任何卡片了，
  * photos/ 里的东西（包括本来就没人引用的孤儿文件、失败留下的临时文件）
  * 全都不该留，整目录删最彻底也最快。
+ *
+ * 顺序是「先删目录、再清库」：原来先清库的话，目录删除失败（文件被占用、
+ * 权限异常）会留下「库已空、照片全成孤儿」的状态——用户再也无法从卡片里
+ * 找回那些照片。现在删目录失败就原样抛错，库一动不动，提示用户重试。
  */
 export async function clearAllWithPhotos(): Promise<void> {
-  clearAll()
+  // 删目录失败不吞：保留库，由调用方提示用户重试。
   await clearPhotosDir()
+  clearAll()
 }
 
 /**
@@ -169,6 +175,13 @@ export async function removePhotoIfUnreferenced(path: string): Promise<void> {
  * 绝不该让 App 起不来。
  */
 export async function sweepOrphanPhotos(): Promise<number> {
+  // 与备份恢复共用一把忙锁（`importBackup` 在写照片+写卡片期间也持有它）：
+  // 5s 门控兜底超时后清扫可能仍在跑，只有互斥锁能保证「已落盘、卡片未写库」
+  // 的照片不会被当孤儿移走（数据1 / 低15）。
+  return withPhotosBusyLock(() => sweepOrphanPhotosLocked())
+}
+
+async function sweepOrphanPhotosLocked(): Promise<number> {
   try {
     // 闸门 1 + 3：查库失败 / 有未知卡片。
     // `readReferencedState()` 抛错时整个清扫放弃（catch 返回 0）。

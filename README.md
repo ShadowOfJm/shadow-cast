@@ -16,11 +16,11 @@
 - 需要 **Android 7.0 (API 24) 以上**、arm64 架构的设备（2018 年后的手机基本都是）
 - 覆盖安装升级**不会**动你的卡片和照片；只有卸载才会清空
 
-> **签名（重要，请勿更改）**：Release 页上所有 APK 一律用**同一把固定证书**签名 —— 即 Android 通用 debug 证书（`CN=Android Debug`，SHA-256 `fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c`）。这不是疏忽，是本项目的既定策略：Android 只允许"同签名"的包覆盖安装，一旦换证书，所有人升级时都会撞上签名冲突，唯一的出路是卸载重装 —— 而卸载会连同本地 SQLite 与 `photos/` 一起删除，数据不可恢复。
+> **签名（重要，请勿更改）**：Release 页上所有 APK 一律用**同一把固定证书**签名 —— 即 Android 通用 debug 证书（`CN=Android Debug`，SHA-256 `fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c`，权威副本存于 [`scripts/release-cert.json`](scripts/release-cert.json)，CI 从该文件读取校验）。这不是疏忽，是本项目的既定策略：Android 只允许"同签名"的包覆盖安装，一旦换证书，所有人升级时都会撞上签名冲突，唯一的出路是卸载重装 —— 而卸载会连同本地 SQLite 与 `photos/` 一起删除，数据不可恢复。
 >
 > 这把证书的密钥对存放在仓库里的 **[`signing/shadow-cast.keystore`](signing/shadow-cast.keystore)**（别名 `shadowcast`，口令 `shadowcast`），**必须提交进仓库**：任何机器、任何人都要能打出同一个签名的包，公开在 GitHub 上本来也藏不住。它是一把**公开发布证书，不是隐私密钥** —— 它的唯一作用就是让 APK 的签名固定下来；谁拿到它都能签出能覆盖安装的包，这是本项目**故意**接受的代价，换来的好处是用户永远不需要卸载重装。
 >
-> 所以：**不要**给本项目配置 `KEYSTORE_BASE64` 等签名 Secret，也不要换成自己的 keystore。真要换，等价于"让所有现有用户清空一次数据"，必须提前在 Release 说明里讲清楚。
+> CI 与本地构建**只**使用仓库里的这把固定证书，没有任何「换成私有证书」的入口。也不要换成自己的 keystore —— 那等价于"让所有现有用户清空一次数据"，必须提前在 Release 说明里讲清楚。
 
 ### 升级安装（保住卡片和照片）
 
@@ -143,9 +143,9 @@ scripts/build-apk.sh
 >
 > ⚠️ 但也正因如此：**不要用本地打的包对外分发**。任何人都能用仓库里这把公开证书签出能覆盖安装的包。
 >
-> CI 侧还有一层：`scripts/inject-signing.js` 会优先用四个仓库 Secret（`KEYSTORE_BASE64` / `KEYSTORE_PASSWORD` / `KEY_ALIAS` / `KEY_PASSWORD`）注入的私有证书；没配这些 Secret 时，才回退到仓库里的固定证书。**本项目默认不要配这些 Secret** —— 那会让 Release 页的包换证书，等于让所有现有用户卸载重装、数据清空。要上架应用商店，请用你自己的 keystore 重新签名。
+> CI 侧同样只走这一条：`scripts/apply-release-signing.js` 把仓库里的固定证书绑到 release 变体，没有任何「用 Secret 注入私有证书」的分支。**不要给本项目配置任何签名 Secret** —— 换成私有证书会让 Release 页的包换证书，等于让所有现有用户卸载重装、数据清空。要上架应用商店，请用你自己的 keystore 重新签名，并做好让现有用户清一次数据的准备。
 >
-> CI 还会用 `apksigner verify --print-certs` 核对产物证书的 SHA-256 是否等于 `fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c`，不等就直接让构建失败 —— 换证书这件事在 CI 里过不去。
+> CI 还会用 `apksigner verify --print-certs` 核对产物证书的 SHA-256 是否等于 [`scripts/release-cert.json`](scripts/release-cert.json) 里记录的那个值，不等就直接让构建失败 —— 换证书这件事在 CI 里过不去。
 
 ### 命令行构建踩坑
 
@@ -194,12 +194,11 @@ src/
     PressableScale.tsx    按下缩放反馈
     TabBar.tsx            底部 Tab 栏
 assets/                   图标与启动图；donate/ 下是 README 用的收款码
-vitest.config.ts          测试配置（node 环境，只收 src/**/*.test.ts）
+vitest.config.mts         测试配置（node 环境，只收 src/**/*.test.ts）
 scripts/
   build-apk.sh            命令行打 release APK（Linux / macOS / Git Bash）
   build-apk.bat           命令行打 release APK（Windows）
   apply-release-signing.js  把仓库内固定证书绑到生成的 build.gradle 的 release 变体
-  inject-signing.js       往生成的 build.gradle 里注入 release 签名配置（CI 私有证书）
   check-version.js        版本号一致性检查（package.json / app.json / 生成的 build.gradle）
   link-node-modules.bat   把 node_modules 移到短路径并联接回来（解决 260 字符限制）
   patch-sdk-ninja.bat     给 SDK 的 ninja.exe 打长路径补丁

@@ -44,8 +44,16 @@
 /** 魔数：ASCII `'SCBK'`。 */
 export const BACKUP_MAGIC = 'SCBK';
 
-/** 备份格式版本。文件头与 manifest 里的 version 都用这个值。 */
-export const BACKUP_VERSION = 1;
+/**
+ * 备份格式版本。文件头与 manifest 里的 version 都用这个值。
+ *
+ * v2 相对 v1：manifest 增加 `settings`（城市），照片条目增加 `checksum`
+ * （逐照片 SHA-256）。`decodeBackup` 仍接受 v1（缺字段走兼容分支），
+ * 但 v1 的 App 读到 v2 文件会明确拒绝并提示升级。
+ */
+export const BACKUP_VERSION = 2;
+/** 仍能读取的旧格式版本（缺 settings/checksum 时走兼容分支）。 */
+export const MIN_SUPPORTED_BACKUP_VERSION = 1;
 
 /** 文件头长度：魔数 4 + version 4 + manifestLength 4。 */
 export const HEADER_SIZE = 12;
@@ -58,6 +66,11 @@ export interface BackupPhotoEntry {
   offset: number;
   /** 字节数。 */
   length: number;
+  /**
+   * 这张照片原始字节的 SHA-256（小写十六进制，64 字符）。
+   * v1 备份没有这个字段，读取时按「无校验和」兼容处理。
+   */
+  checksum?: string;
 }
 
 /** 备份里的一张卡片。字段与 `src/types.ts` 的 `Card` 对齐。 */
@@ -80,6 +93,11 @@ export interface BackupManifest {
   createdAt: number;
   cards: BackupCardEntry[];
   photos: BackupPhotoEntry[];
+  /**
+   * 全局设置（`settings` 表的键值对，目前是城市）。
+   * v1 备份没有这个字段，恢复时保留本机设置、不覆盖。
+   */
+  settings?: Record<string, string>;
 }
 
 /* ---------------- UTF-8 编解码（自带实现，不依赖全局 TextEncoder/TextDecoder） ---------------- */
@@ -174,6 +192,72 @@ function decodeUtf8(bytes: Uint8Array): string {
 
 /* ---------------- 头部读写 ---------------- */
 
+/*
+ * 纯 TypeScript SHA-256（零依赖）。
+ *
+ * 为什么不在导出时直接用 `File.digest('SHA-256')` 就完事：导入校验时只有
+ * 解码出来的字节，没有 File 对象；而这个文件格式的硬约束是零运行时依赖，
+ * 不能 import node:crypto（vitest 是 node 环境，但 App 里是 Hermes）。
+ * 所以编解码两端都用这一份实现，保证同一份字节算出同一个校验和。
+ */
+const SHA256_K = [
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+  0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+  0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+  0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+  0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+  0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+  0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+  0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+  0xc67178f2,
+];
+
+/** 计算字节数组的 SHA-256，返回小写十六进制（64 字符）。 */
+export function sha256Hex(bytes: Uint8Array): string {
+  const h = [
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+    0x5be0cd19,
+  ];
+  const bitLength = bytes.length * 8;
+  const paddedLength = (((bytes.length + 9 + 63) >> 6) << 6);
+  const data = new Uint8Array(paddedLength);
+  data.set(bytes);
+  data[bytes.length] = 0x80;
+  // 长度字段是 64 bit 大端；JS 数字只保留低 32 bit 的高位部分（照片远小于 2^32 bit）。
+  const view = new DataView(data.buffer);
+  view.setUint32(paddedLength - 8, Math.floor(bitLength / 0x100000000), false);
+  view.setUint32(paddedLength - 4, bitLength >>> 0, false);
+
+  const w = new Uint32Array(64);
+  for (let block = 0; block < paddedLength; block += 64) {
+    for (let i = 0; i < 16; i += 1) {
+      w[i] = view.getUint32(block + i * 4, false);
+    }
+    for (let i = 16; i < 64; i += 1) {
+      const s0 = ((w[i - 15] >>> 7) | (w[i - 15] << 25)) ^ ((w[i - 15] >>> 18) | (w[i - 15] << 14)) ^ (w[i - 15] >>> 3);
+      const s1 = ((w[i - 2] >>> 17) | (w[i - 2] << 15)) ^ ((w[i - 2] >>> 19) | (w[i - 2] << 13)) ^ (w[i - 2] >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+    }
+    let [a, b, c, d, e, f, g, hh] = h;
+    for (let i = 0; i < 64; i += 1) {
+      const s1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+      const ch = (e & f) ^ (~e & g);
+      const temp1 = (hh + s1 + ch + SHA256_K[i] + w[i]) >>> 0;
+      const s0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const temp2 = (s0 + maj) >>> 0;
+      hh = g; g = f; f = e; e = (d + temp1) >>> 0;
+      d = c; c = b; b = a; a = (temp1 + temp2) >>> 0;
+    }
+    h[0] = (h[0] + a) >>> 0; h[1] = (h[1] + b) >>> 0;
+    h[2] = (h[2] + c) >>> 0; h[3] = (h[3] + d) >>> 0;
+    h[4] = (h[4] + e) >>> 0; h[5] = (h[5] + f) >>> 0;
+    h[6] = (h[6] + g) >>> 0; h[7] = (h[7] + hh) >>> 0;
+  }
+  return h.map((n) => n.toString(16).padStart(8, '0')).join('');
+}
+
 function writeUint32LE(target: Uint8Array, offset: number, value: number): void {
   target[offset] = value & 0xff;
   target[offset + 1] = (value >>> 8) & 0xff;
@@ -267,8 +351,32 @@ function parsePhotos(raw: unknown): BackupPhotoEntry[] {
       throw new Error(`备份清单结构不合法：photos[${index}].name 重复`);
     }
     seen.add(name);
-    return { name, offset, length };
+    // 校验和必须是 64 位小写十六进制；v1 缺失时是 undefined，走兼容分支。
+    const checksum =
+      item.checksum === undefined
+        ? undefined
+        : requireString(item.checksum, `photos[${index}].checksum`);
+    if (checksum !== undefined && !/^[0-9a-f]{64}$/.test(checksum)) {
+      throw new Error(`备份清单结构不合法：photos[${index}].checksum 必须是 SHA-256 十六进制`);
+    }
+    // 校验和是 v2 新增字段；缺失（v1 备份）走兼容分支，不强制要求。
+    return { name, offset, length, checksum };
   });
+}
+
+function parseSettings(raw: unknown): Record<string, string> | undefined {
+  if (raw === undefined) {
+    // v1 备份没有 settings 字段：兼容分支，返回 undefined（恢复时保留本机设置）。
+    return undefined;
+  }
+  if (!isPlainObject(raw)) {
+    throw new Error('备份清单结构不合法：settings 必须是对象');
+  }
+  const settings: Record<string, string> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    settings[key] = requireString(value, `settings.${key}`);
+  }
+  return settings;
 }
 
 /* ---------------- 编解码 ---------------- */
@@ -288,14 +396,9 @@ export function encodeBackup(
   manifest: BackupManifest,
   photoBytes: Map<string, Uint8Array>
 ): Uint8Array {
-  if (manifest.version !== BACKUP_VERSION) {
-    throw new Error(`备份版本 ${manifest.version} 不受支持（当前只支持 ${BACKUP_VERSION}）`);
-  }
-
   const seen = new Set<string>();
-  const entries: BackupPhotoEntry[] = [];
+  const photos: BackupPhotoEntry[] = [];
   const chunks: Uint8Array[] = [];
-  let offset = 0;
   for (const photo of manifest.photos) {
     if (seen.has(photo.name)) {
       throw new Error(`备份照片列表里有重复文件名：${photo.name}`);
@@ -305,9 +408,13 @@ export function encodeBackup(
     if (!bytes) {
       throw new Error(`备份缺少照片字节：${photo.name}`);
     }
-    entries.push({ name: photo.name, offset, length: bytes.length });
+    photos.push({
+      name: photo.name,
+      offset: 0, // 占位；encodeBackupHeader 统一重算
+      length: bytes.length,
+      checksum: sha256Hex(bytes),
+    });
     chunks.push(bytes);
-    offset += bytes.length;
   }
   for (const key of photoBytes.keys()) {
     if (!seen.has(key)) {
@@ -315,25 +422,72 @@ export function encodeBackup(
     }
   }
 
-  const fullManifest: BackupManifest = {
-    version: BACKUP_VERSION,
-    createdAt: manifest.createdAt,
-    cards: manifest.cards,
-    photos: entries,
-  };
-  const manifestBytes = encodeUtf8(JSON.stringify(fullManifest));
-
-  const output = new Uint8Array(HEADER_SIZE + manifestBytes.length + offset);
-  output.set(magicBytes(), 0);
-  writeUint32LE(output, 4, BACKUP_VERSION);
-  writeUint32LE(output, 8, manifestBytes.length);
-  output.set(manifestBytes, HEADER_SIZE);
-  let cursor = HEADER_SIZE + manifestBytes.length;
+  // 文件头与清单的校验、序列化、offset 重算全部复用流式入口，
+  // 两条导出路径（整包 / 流式）不会再各写一份而慢慢漂移。
+  const { header } = encodeBackupHeader({ ...manifest, photos });
+  const photoBytesLength = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
+  const output = new Uint8Array(header.length + photoBytesLength);
+  output.set(header, 0);
+  let cursor = header.length;
   for (const chunk of chunks) {
     output.set(chunk, cursor);
     cursor += chunk.length;
   }
   return output;
+}
+
+/**
+ * 只编码「文件头 + 清单」，不含照片区。
+ *
+ * 流式导出用：先把这 12+manifestLength 字节写盘，再逐张照片追加字节。
+ * 这样不再把整个备份包（可能是几百 MB）在内存里再拼一份。
+ * `encodeBackup` 仍保留给测试/小包场景，两者共用同一套清单校验口径。
+ */
+export function encodeBackupHeader(
+  manifest: BackupManifest
+): { header: Uint8Array; entries: BackupPhotoEntry[] } {
+  if (manifest.version !== BACKUP_VERSION) {
+    throw new Error(`备份版本 ${manifest.version} 不受支持（当前只支持 ${BACKUP_VERSION}）`);
+  }
+  const seen = new Set<string>();
+  const entries: BackupPhotoEntry[] = [];
+  for (const photo of manifest.photos) {
+    if (seen.has(photo.name)) {
+      throw new Error(`备份照片列表里有重复文件名：${photo.name}`);
+    }
+    seen.add(photo.name);
+    if (!Number.isInteger(photo.length) || photo.length < 0) {
+      throw new Error(`备份照片 ${photo.name} 的长度非法`);
+    }
+    entries.push({
+      name: photo.name,
+      offset: 0,
+      length: photo.length,
+      checksum: photo.checksum,
+    });
+  }
+  const fullManifest: BackupManifest = {
+    version: BACKUP_VERSION,
+    createdAt: manifest.createdAt,
+    cards: manifest.cards,
+    photos: entries,
+    settings: manifest.settings,
+  };
+  // 必须先重算 offset 再序列化：entries 里传进来的 offset 只是占位 0，
+  // 若先 stringify 就把 0 写进了文件头，解码时除第一张外全部偏移对不上。
+  let cursor = 0;
+  for (const entry of entries) {
+    entry.offset = cursor;
+    cursor += entry.length;
+  }
+  const manifestBytes = encodeUtf8(JSON.stringify(fullManifest));
+  const header = new Uint8Array(HEADER_SIZE + manifestBytes.length);
+  header.set(magicBytes(), 0);
+  writeUint32LE(header, 4, BACKUP_VERSION);
+  writeUint32LE(header, 8, manifestBytes.length);
+  header.set(manifestBytes, HEADER_SIZE);
+
+  return { header, entries };
 }
 
 /**
@@ -354,8 +508,10 @@ export function decodeBackup(bytes: Uint8Array): {
     }
   }
   const version = readUint32LE(bytes, 4);
-  if (version !== BACKUP_VERSION) {
-    throw new Error(`备份版本 ${version} 不受支持（当前只支持 ${BACKUP_VERSION}）`);
+  if (version < MIN_SUPPORTED_BACKUP_VERSION || version > BACKUP_VERSION) {
+    throw new Error(
+      `备份版本 ${version} 不受支持（当前支持 ${MIN_SUPPORTED_BACKUP_VERSION}-${BACKUP_VERSION}）`
+    );
   }
   const manifestLength = readUint32LE(bytes, 8);
   if (manifestLength > bytes.length - HEADER_SIZE) {
@@ -374,27 +530,21 @@ export function decodeBackup(bytes: Uint8Array): {
     throw new Error('备份清单结构不合法：顶层必须是对象');
   }
   const manifestVersion = requireNumber(parsed.version, 'version');
-  if (manifestVersion !== BACKUP_VERSION) {
-    throw new Error(`备份清单版本 ${manifestVersion} 不受支持（当前只支持 ${BACKUP_VERSION}）`);
+  if (manifestVersion < MIN_SUPPORTED_BACKUP_VERSION || manifestVersion > BACKUP_VERSION) {
+    throw new Error(
+      `备份清单版本 ${manifestVersion} 不受支持（当前支持 ${MIN_SUPPORTED_BACKUP_VERSION}-${BACKUP_VERSION}）`
+    );
   }
   const createdAt = requireNumber(parsed.createdAt, 'createdAt');
   const cards = parseCards(parsed.cards);
   const photos = parsePhotos(parsed.photos);
+  const settings = parseSettings(parsed.settings);
 
   const photoRegion = bytes.subarray(HEADER_SIZE + manifestLength);
-  let declaredTotal = 0;
-  for (const photo of photos) {
-    if (photo.offset + photo.length > photoRegion.length) {
-      throw new Error(`照片 ${photo.name} 的字节长度与备份清单不符`);
-    }
-    declaredTotal += photo.length;
-  }
-  // 严格相等：多出或少掉字节都说明文件被截断/被篡改/版本不兼容。
-  if (declaredTotal !== photoRegion.length) {
-    throw new Error('备份照片区的字节数与清单声明的总长度不符');
-  }
-  // 偏移必须首尾相接、不重叠、不留缝：写出来的文件一定是这个形状，
+  // 先校验偏移首尾相接、不重叠、不留缝：写出来的文件一定是这个形状，
   // 读到的不是就说明这份备份不是本格式写出来的（或被改过）。
+  // 这一步必须在「总长度严格相等」之前，否则留缝但字节总数恰好吻合的坏文件
+  // 会被误报成「总长度不符」，测试/排障都看不到真正的问题在偏移上。
   const sorted = [...photos].sort((a, b) => a.offset - b.offset);
   let cursor = 0;
   for (const photo of sorted) {
@@ -403,14 +553,24 @@ export function decodeBackup(bytes: Uint8Array): {
     }
     cursor += photo.length;
   }
+  // 严格相等：多出或少掉字节都说明文件被截断/被篡改/版本不兼容。
+  if (cursor !== photoRegion.length) {
+    throw new Error('备份照片区的字节数与清单声明的总长度不符');
+  }
 
   const photoMap = new Map<string, Uint8Array>();
   for (const photo of photos) {
-    photoMap.set(photo.name, photoRegion.slice(photo.offset, photo.offset + photo.length));
+    // 视图而非拷贝：整文件本来就是一次读进来的，再 slice() 复制一份会让导入
+    // 峰值内存翻倍（每个照片字节存两遍）。照片只是被逐张写盘，不需要独立副本。
+    const view = photoRegion.subarray(photo.offset, photo.offset + photo.length);
+    if (photo.checksum !== undefined && sha256Hex(view) !== photo.checksum) {
+      throw new Error(`照片 ${photo.name} 的校验和不符：字节可能已损坏`);
+    }
+    photoMap.set(photo.name, view);
   }
 
   return {
-    manifest: { version: manifestVersion, createdAt, cards, photos },
+    manifest: { version: manifestVersion, createdAt, cards, photos, settings },
     photos: photoMap,
   };
 }

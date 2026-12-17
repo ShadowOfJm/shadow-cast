@@ -1,5 +1,5 @@
 import type { JSX } from 'react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { TemplateName } from '../types';
 import { getTemplate } from '../templates';
 import { Image, StyleSheet, Text, View } from 'react-native';
@@ -93,34 +93,61 @@ function sunArcFor(
   });
 }
 
-export function CardView(props: CardViewProps): JSX.Element {
-  const { date, weather, mood, location, caption, template, photos, sunTimes, onReadyChange } = props;
+/**
+ * 卡片视图。
+ *
+ * 实时预览每敲一个字都会重渲染，而色带（24-48 段）、弧线（7-29 点）、逐码点
+ * 折行都是纯派生值——不缓存的话每次按键都要全量重算一遍，这是预览卡顿的主因。
+ * 这里做两层防护：组件本身用 memo 挡住无关 props 变化；真正会变的字段也按
+ * 各自依赖 useMemo，避免同一轮渲染里重复算同一份结果。派生值依赖各字段本身
+ * 或宽度这类标量，只有真正相关的输入变了才重算。
+ */
+export const CardView = memo(function CardView(props: CardViewProps): JSX.Element {
+  const { date, weather, mood, location, caption, template, photos, sunTimes, now, onReadyChange } = props;
   const width = props.width ?? DEFAULT_CARD_WIDTH;
-  const theme = getTemplate(template);
-  const list = photos.slice(0, MAX_PHOTOS);
+  const theme = useMemo(() => getTemplate(template), [template]);
+  const list = useMemo(() => photos.slice(0, MAX_PHOTOS), [photos]);
   const contentWidth = width - CARD_PADDING * 2;
-  const rows = photoLayout(list.length, contentWidth);
-  const rowOffsets: number[] = [];
-  let cursor = 0;
-  for (const row of rows) {
-    rowOffsets.push(cursor);
-    cursor += row.count;
-  }
-  const dateParts = parseDisplayDate(date);
+  const rows = useMemo(() => photoLayout(list.length, contentWidth), [list.length, contentWidth]);
+  const rowOffsets = useMemo(() => {
+    const offsets: number[] = [];
+    let cursor = 0;
+    for (const row of rows) {
+      offsets.push(cursor);
+      cursor += row.count;
+    }
+    return offsets;
+  }, [rows]);
+  const dateParts = useMemo(() => parseDisplayDate(date), [date]);
   // 解析不了时用它兜底显示（原样返回入参）。
-  const displayDate = formatDisplayDate(date);
+  const displayDate = useMemo(() => formatDisplayDate(date), [date]);
   // 天气带图标，心情本身已经带 emoji，地点是纯文本。
   // 空项先过滤再拼，避免出现「 ·  · 北京」这种空段。
-  const meta = [formatWeather(weather), mood, location]
-    .filter((item) => item.length > 0)
-    .join('  ·  ');
+  const meta = useMemo(
+    () =>
+      [formatWeather(weather), mood, location]
+        .filter((item) => item.length > 0)
+        .join('  ·  '),
+    [weather, mood, location]
+  );
   // 短句按实际可用宽度算行数，避免 80 字被固定 3 行吃掉。
-  const captionFit = fitCaption(caption, contentWidth, CAPTION_FONT_STEPS, CAPTION_MAX_LINES);
+  const captionFit = useMemo(
+    () => fitCaption(caption, contentWidth, CAPTION_FONT_STEPS, CAPTION_MAX_LINES),
+    [caption, contentWidth]
+  );
   // 天气氛围层。空天气 / 未知天气时是 null，整层不渲染。
-  const gradient = getWeatherGradient(weather, template);
-  const bands = gradient ? weatherGradientBands(gradient, gradientBandCount(width)) : null;
+  const gradient = useMemo(() => getWeatherGradient(weather, template), [weather, template]);
+  const bands = useMemo(
+    () => (gradient ? weatherGradientBands(gradient, gradientBandCount(width)) : null),
+    [gradient, width]
+  );
   // 弧线同样「算不出来就整条不画」。now 取固定值参与计算，保证预览与导出副本一致。
-  const arc = sunArcFor(sunTimes, props.now ?? Date.now(), contentWidth);
+  // now 未传时用 Date.now()，但只在依赖变化时重算：同一张卡片的弧线不会在
+  // 每次表单重渲染时跳动几像素。
+  const arc = useMemo(
+    () => sunArcFor(sunTimes, now ?? Date.now(), contentWidth),
+    [sunTimes, now, contentWidth]
+  );
 
   // 已解码的图片数。用 ref 累计：onLoad 每张都触发，走 state 会让卡片多渲染几次。
   const loadedCount = useRef(0);
@@ -326,7 +353,7 @@ export function CardView(props: CardViewProps): JSX.Element {
       </View>
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   card: {

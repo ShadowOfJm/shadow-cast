@@ -27,7 +27,7 @@ REM This file is UTF-8 and contains Chinese comments. cmd.exe decodes the
 REM batch file with the *current* code page, so on a Chinese Windows
 REM (GB2312/936) the Chinese bytes turn into garbage that swallows the
 REM end of the line and breaks the parsing. Switch to UTF-8 first.
-chcp 65001
+chcp 65001 >nul
 
 setlocal EnableDelayedExpansion
 
@@ -40,21 +40,32 @@ if exist "%LOCAL_FILE%" (
   echo Loaded %LOCAL_FILE%
 )
 
-REM --- JDK 17 or newer ----------------------------------------------
+REM --- JDK 17 or newer (auto-detect, aligned with build-apk.sh) ------
 REM Gradle + the Android Gradle Plugin need JDK 17. Newer JDKs (21, 25, ...)
-REM work as well, so accept anything >= 17 instead of demanding exactly 17.
-call :java_major "%JAVA_HOME%"
-if not "!JAVA_MAJOR!" geq 17 (
-  echo ERROR: JAVA_HOME is not set to a JDK 17 or newer.
-  echo        Point JAVA_HOME at a JDK 17+ install.
+REM work as well, so accept anything >= 17. Like build-apk.sh, probe a few
+REM well-known locations when JAVA_HOME is unset or points at something older.
+call :find_jdk
+if errorlevel 1 (
+  echo ERROR: no JDK 17+ found.
+  echo        Install a JDK 17 or newer, set JAVA_HOME, or add it to
+  echo        scripts\build-apk.local.bat as: set "JAVA_HOME=..."
   exit /b 1
 )
 echo JDK  : %JAVA_HOME% (!JAVA_MAJOR!)
 
-if "%ANDROID_HOME%"=="" (
-  echo ERROR: ANDROID_HOME is not set. Point it at your Android SDK.
+REM --- Android SDK (auto-detect, aligned with build-apk.sh) ----------
+REM patch-sdk-ninja.bat:43 reads ANDROID_SDK_ROOT, so set it alongside
+REM ANDROID_HOME just as build-apk.sh does.
+call :find_sdk
+if errorlevel 1 (
+  echo ERROR: Android SDK not found.
+  echo        Set ANDROID_HOME, or add it to scripts\build-apk.local.bat.
   exit /b 1
 )
+set "ANDROID_HOME=%SDK%"
+set "ANDROID_SDK_ROOT=%SDK%"
+echo SDK  : %SDK%
+
 if not exist "%REPO_ROOT%\node_modules" (
   echo ERROR: node_modules missing. Run "npm install" first.
   exit /b 1
@@ -222,3 +233,41 @@ for /f "tokens=1,2 delims=." %%a in ("%JV%") do (
   if "%%a"=="1" (set "JAVA_MAJOR=%%b") else (set "JAVA_MAJOR=%%a")
 )
 exit /b 0
+
+:jdk_ok
+REM  %1 = candidate JDK home -> exit 0 when it is a JDK 17+, 1 otherwise.
+call :java_major "%~1"
+if not "!JAVA_MAJOR!" geq 17 exit /b 1
+exit /b 0
+
+:find_jdk
+REM  Prefer an explicitly set JAVA_HOME when it points at JDK 17+; otherwise
+REM  probe the usual Windows install locations. Sets JAVA_HOME on success.
+if defined JAVA_HOME (
+  call :jdk_ok "%JAVA_HOME%"
+  if not errorlevel 1 exit /b 0
+)
+set "CANDIDATES=%LOCALAPPDATA%\Programs\Android Studio\jbr;%ProgramFiles%\Java\jdk-17;%ProgramFiles%\Eclipse Adoptium\jdk-17;D:\JAVA\JDK17;D:\JAVA\JDK21;D:\JAVA\JDK25"
+for %%J in ("%CANDIDATES:;=" "%") do (
+  call :jdk_ok %%J
+  if not errorlevel 1 (
+    set "JAVA_HOME=%%~J"
+    exit /b 0
+  )
+)
+exit /b 1
+
+:find_sdk
+REM  Android SDK lives in ANDROID_HOME / ANDROID_SDK_ROOT by default; when
+REM  neither is set, probe the common Windows locations. Sets SDK on success.
+for %%S in ("%ANDROID_HOME%" "%ANDROID_SDK_ROOT%" "%LOCALAPPDATA%\Android\Sdk" "%USERPROFILE%\AppData\Local\Android\Sdk" "D:\AndroidSdk") do (
+  if exist "%%~S\platform-tools" (
+    set "SDK=%%~S"
+    exit /b 0
+  )
+  if exist "%%~S\cmdline-tools" (
+    set "SDK=%%~S"
+    exit /b 0
+  )
+)
+exit /b 1

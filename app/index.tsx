@@ -1,58 +1,28 @@
-import { useCallback, useMemo, useState } from 'react'
-import { StyleSheet, useWindowDimensions, View } from 'react-native'
+import { useCallback } from 'react'
+import { StyleSheet, View } from 'react-native'
 import { router } from 'expo-router'
 import { saveCard } from '../src/database'
-import { importPhotos, pickImages } from '../src/photo'
 import { removePhotoIfUnreferenced } from '../src/cardService'
 import { makeId } from '../src/lib/id'
-import { toLocalDateString } from '../src/lib/date'
 import { useTabBarPadding } from '../src/hooks/useTabBarPadding'
-import type { TemplateName } from '../src/types'
-import { CardForm, MAX_PHOTOS } from '../src/components/CardForm'
+import { useCardForm } from '../src/hooks/useCardForm'
 import type { CardFormValues } from '../src/components/CardForm'
+import { CardForm } from '../src/components/CardForm'
 import { Dialog } from '../src/components/Dialog'
 import { showToast } from '../src/components/Toast'
 import { TabBar } from '../src/components/TabBar'
-import { colors, spacing } from '../src/theme'
+import { colors } from '../src/theme'
 
 /**
  * 新建卡片页的编排层：只组织保存流程，表单本身在 src/components/CardForm.tsx
  * （编辑页复用同一个组件，两边不会漂移）。
  */
 export default function IndexScreen() {
-  const { width: windowWidth } = useWindowDimensions()
   const bottomPadding = useTabBarPadding()
-  // 页面左右各留一个 lg 内边距，卡片再宽也不超过 480
-  const cardWidth = Math.min(windowWidth - spacing.lg * 2, 480)
-  // 照片导入失败的提示。表单校验已经收进 CardForm，这里只管「导入」这一类失败。
-  const [importError, setImportError] = useState<string | null>(null)
-
-  // 初始值只算一次：CardForm 用 useState 接住它，之后由表单自己维护。
-  // 每次渲染都新建对象不会出错（useState 只认第一次），但省掉无谓的分配。
-  const initialValues = useMemo<CardFormValues>(
-    () => ({
-      date: toLocalDateString(new Date()),
-      weather: '',
-      mood: '',
-      location: '',
-      caption: '',
-      template: 'minimal' as TemplateName,
-      photos: [],
-    }),
-    []
-  )
-
-  // 选图 + 导入（并发上限 2、逐张容错）都在这里，表单只拿到成功那批路径
-  const onAddPhotos = useCallback(async (currentCount: number) => {
-    if (currentCount >= MAX_PHOTOS) return []
-    const uris = await pickImages(MAX_PHOTOS - currentCount)
-    // importPhotos 已经逐张容错：坏图跳过、返回成功那批，这里不用再包 try
-    const added = await importPhotos(uris)
-    if (added.length === 0 && uris.length > 0) {
-      setImportError('所选照片无法读取，请换几张试试')
-    }
-    return added
-  }, [])
+  // 宽度、初始值、选图导入、导入失败提示都由两页共用的 hook 给出
+  const { cardWidth, initialValues, onAddPhotos, importErrorDialog } = useCardForm()
+  // 新建页一定有初始值（hook 在不传 card 时给空表单）
+  const formInitialValues = initialValues!
 
   // 导入去重后这张文件可能正被某张已保存的卡片用着，不能直接删
   const onRemovePhoto = useCallback(async (path: string) => {
@@ -80,7 +50,7 @@ export default function IndexScreen() {
   return (
     <View style={styles.container}>
       <CardForm
-        initialValues={initialValues}
+        initialValues={formInitialValues}
         onSubmit={onSubmit}
         submitLabel="保存卡片"
         previewWidth={cardWidth}
@@ -89,13 +59,7 @@ export default function IndexScreen() {
         bottomPadding={bottomPadding}
       />
       <TabBar activeKey="index" />
-      <Dialog
-        visible={importError !== null}
-        title="导入失败"
-        message={importError ?? undefined}
-        actions={[{ label: '知道了' }]}
-        onRequestClose={() => setImportError(null)}
-      />
+      <Dialog {...importErrorDialog} />
     </View>
   )
 }

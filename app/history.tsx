@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react'
+import { memo, useCallback, useMemo, useState } from 'react'
 import { Image, Pressable, SectionList, StyleSheet, Text, View } from 'react-native'
 import { router, useFocusEffect } from 'expo-router'
 import { MaterialCommunityIcons } from '@expo/vector-icons'
@@ -22,7 +22,22 @@ interface CardSection {
   monthKey: string
   /** 分组标题，`2026 年 12 月` */
   title: string
-  data: Card[]
+  data: HistoryItem[]
+}
+
+/**
+ * 列表行的数据。把日期/天气的格式化结果和缩略图 uri 在聚焦读库时一次性算好，
+ * 而不是渲染每行时同步跑 `getDisplayPhotoPath`（内部一次 File.exists stat）。
+ *
+ * `missingPhotoIds` 聚焦时已经算好了哪些卡片缺图，这里顺手把缩略图路径也固定下来：
+ * 缺图卡片给空 uri，有图卡片只解析一次。
+ */
+interface HistoryItem {
+  card: Card
+  displayDate: string
+  displayWeather: string
+  photoMissing: boolean
+  thumbnailUri: string | null
 }
 
 /**
@@ -35,19 +50,93 @@ interface CardSection {
  * 分组键取 `card.date` 前 7 位（`YYYY-MM`）：数据库里存的就是定长 ISO 日期，
  * 直接切字符串比 new Date() 解析更快，也不会因为时区把月初的卡片挪到上个月。
  */
-function groupByMonth(cards: Card[]): CardSection[] {
+function groupByMonth(cards: Card[], missingPhotoIds: Set<string>): CardSection[] {
   const sections: CardSection[] = []
   for (const card of cards) {
+    const photoMissing = missingPhotoIds.has(card.id)
+    const item: HistoryItem = {
+      card,
+      displayDate: formatDisplayDate(card.date, 'list'),
+      displayWeather: formatWeather(card.weather),
+      photoMissing,
+      // 缺图或没有照片的行不必探测缩略图；有图的才解析一次（聚焦时算好，行内不再 stat）。
+      thumbnailUri:
+        card.photoPaths[0] && !photoMissing ? getDisplayPhotoPath(card.photoPaths[0]) : null,
+    }
     const monthKey = card.date.slice(0, 7)
     const last = sections[sections.length - 1]
     if (last && last.monthKey === monthKey) {
-      last.data.push(card)
+      last.data.push(item)
       continue
     }
-    sections.push({ monthKey, title: formatMonthLabel(monthKey), data: [card] })
+    sections.push({ monthKey, title: formatMonthLabel(monthKey), data: [item] })
   }
   return sections
 }
+
+interface CardRowProps {
+  item: HistoryItem
+  onOpen: (id: string) => void
+  onDelete: (card: Card) => void
+}
+
+/**
+ * 单张卡片行。memo 化后，SectionList 重渲染（state 变化、别的行变化）不会
+ * 把没变的行整列重画——每行只依赖自己的 item 和稳定的 onOpen 回调。
+ */
+const CardRow = memo(function CardRow({ item, onOpen, onDelete }: CardRowProps) {
+  const { card, displayDate, displayWeather, photoMissing, thumbnailUri } = item
+  return (
+    <View style={styles.card}>
+      <View style={styles.rowWrap}>
+        <PressableScale
+          style={styles.row}
+          activeScale={0.985}
+          // 无障碍文案跟着可见日期走：可见文本已经是中文日期，
+          // 读屏再念 ISO 串会让人以为这是两个不同的字段。
+          accessibilityLabel={`${displayDate} 的卡片`}
+          onPress={() => onOpen(card.id)}
+        >
+          <View style={styles.thumbBox}>
+            <View style={styles.thumbClip}>
+              {thumbnailUri ? (
+                <Image source={{ uri: thumbnailUri }} style={styles.thumb} resizeMode="cover" />
+              ) : null}
+            </View>
+          </View>
+          <View style={styles.info}>
+            {displayDate.length > 0 && <Text style={styles.date}>{displayDate}</Text>}
+            {displayWeather.length > 0 && <Text style={styles.weather}>{displayWeather}</Text>}
+            <Text style={styles.caption}>{card.caption}</Text>
+            <View style={styles.templatePill}>
+              <Text style={styles.templateLabel}>{getTemplate(card.template).label}</Text>
+            </View>
+            {photoMissing && (
+              <View style={styles.missingPill}>
+                <Text style={styles.missingPillText}>照片丢失</Text>
+              </View>
+            )}
+          </View>
+        </PressableScale>
+      </View>
+      <Pressable
+        style={styles.deleteBtn}
+        onPress={() => onDelete(card)}
+        accessibilityRole="button"
+        accessibilityLabel="删除卡片"
+        hitSlop={8}
+      >
+        {({ pressed }) => (
+          <MaterialCommunityIcons
+            name="trash-can-outline"
+            size={20}
+            color={pressed ? colors.danger : colors.muted}
+          />
+        )}
+      </Pressable>
+    </View>
+  )
+})
 
 export default function HistoryScreen() {
   const [cards, setCards] = useState<Card[]>([])
@@ -69,108 +158,35 @@ export default function HistoryScreen() {
     }, [])
   )
 
-  const sections = useMemo(() => groupByMonth(cards), [cards])
+  const sections = useMemo(() => groupByMonth(cards, missingPhotoIds), [cards, missingPhotoIds])
+
+  const keyExtractor = useCallback((item: HistoryItem) => item.card.id, [])
+  const renderSectionHeader = useCallback(
+    ({ section }: { section: CardSection }) => (
+      <View style={styles.sectionHeader}>
+        <Text style={styles.sectionTitle}>{section.title}</Text>
+      </View>
+    ),
+    []
+  )
+  const onOpenCard = useCallback((id: string) => router.push(`/card/${id}`), [])
+  const onDeleteCard = useCallback((card: Card) => setDeleteTarget(card), [])
+  const renderItem = useCallback(
+    ({ item }: { item: HistoryItem }) => (
+      <CardRow item={item} onOpen={onOpenCard} onDelete={onDeleteCard} />
+    ),
+    [onOpenCard, onDeleteCard]
+  )
 
   return (
     <View style={styles.container}>
       <SectionList
         sections={sections}
-        keyExtractor={(item) => item.id}
+        keyExtractor={keyExtractor}
         // 组标题吸顶：卡片一多，滚到月中就看不见当前是几月了
         stickySectionHeadersEnabled
-        renderSectionHeader={({ section }) => (
-          <View style={styles.sectionHeader}>
-            <Text style={styles.sectionTitle}>{section.title}</Text>
-          </View>
-        )}
-        renderItem={({ item }) => {
-          // 日期与天气各算一次，避免同一个纯函数在 JSX 里被调两遍（天气还要判空）。
-          const displayDate = formatDisplayDate(item.date, 'list')
-          const displayWeather = formatWeather(item.weather)
-          const photoMissing = missingPhotoIds.has(item.id)
-          return (
-            <View style={styles.card}>
-              <View style={styles.rowWrap}>
-                <PressableScale
-                  style={styles.row}
-                  activeScale={0.985}
-                  // 无障碍文案跟着可见日期走：可见文本已经是中文日期，
-                  // 读屏再念 ISO 串会让人以为这是两个不同的字段。
-                  accessibilityLabel={`${displayDate} 的卡片`}
-                  onPress={() => router.push(`/card/${item.id}`)}
-                >
-                  <View style={styles.thumbBox}>
-                    <View style={styles.thumbClip}>
-                      {item.photoPaths[0] && !photoMissing ? (
-                        <Image
-                          source={{ uri: getDisplayPhotoPath(item.photoPaths[0]) }}
-                          style={styles.thumb}
-                          resizeMode="cover"
-                        />
-                      ) : item.photoPaths[0] && photoMissing ? (
-                        // 照片丢了：占位上直接写清「照片丢失」，
-                        // 比留一个灰块让用户自己猜要好。
-                        <View style={[styles.thumbPlaceholder, styles.thumbMissing]}>
-                          <Text style={styles.thumbMissingText}>照片丢失</Text>
-                        </View>
-                      ) : (
-                        <View style={styles.thumbPlaceholder} />
-                      )}
-                    </View>
-                    {item.photoPaths.length > 0 && (
-                      <View style={styles.photoCount}>
-                        <Text style={styles.photoCountText}>{item.photoPaths.length}</Text>
-                      </View>
-                    )}
-                  </View>
-                  <View style={styles.info}>
-                    {/* 日期用列表样式（带完整年份和「星期六」），与卡片、导出 PNG 保持同一套
-                        中文格式。分组标题虽然已经写了「2026 年 12 月」，这里仍保留完整日期：
-                        三处格式一致是验收项，而且列表会滚动、吸顶标题离开视野后就只剩条目
-                        自己，省掉年份反而要靠记忆。宽度不够时按 tail 省略，绝不允许折行——
-                        折行会把下面的短句挤下去，条目高度跟着内容变化。 */}
-                    <Text style={styles.date} numberOfLines={1} ellipsizeMode="tail">
-                      {displayDate}
-                    </Text>
-                    {/* 天气单独一行，与卡片 meta 行同一套「图标 + 中文」文案。
-                        不并进日期行：日期已经是满宽的长文本，再拼天气必然挤掉星期。 */}
-                    {displayWeather.length > 0 && (
-                      <Text style={styles.weather} numberOfLines={1}>
-                        {displayWeather}
-                      </Text>
-                    )}
-                    <Text style={styles.caption} numberOfLines={2}>
-                      {item.caption}
-                    </Text>
-                    {photoMissing && (
-                      <View style={styles.missingPill}>
-                        <Text style={styles.missingPillText}>照片丢失</Text>
-                      </View>
-                    )}
-                    <View style={styles.templatePill}>
-                      <Text style={styles.templateLabel}>{getTemplate(item.template).label}</Text>
-                    </View>
-                  </View>
-                </PressableScale>
-              </View>
-              <Pressable
-                style={styles.deleteBtn}
-                onPress={() => setDeleteTarget(item)}
-                accessibilityRole="button"
-                accessibilityLabel="删除卡片"
-                hitSlop={8}
-              >
-                {({ pressed }) => (
-                  <MaterialCommunityIcons
-                    name="trash-can-outline"
-                    size={20}
-                    color={pressed ? colors.danger : colors.muted}
-                  />
-                )}
-              </Pressable>
-            </View>
-          )
-        }}
+        renderSectionHeader={renderSectionHeader}
+        renderItem={renderItem}
         ListEmptyComponent={
           <View style={styles.empty}>
             <MaterialCommunityIcons name="image-multiple-outline" size={48} color={colors.border} />

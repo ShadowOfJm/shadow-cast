@@ -1,12 +1,12 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { StyleSheet, Text, useWindowDimensions, View } from 'react-native'
 import { router, useLocalSearchParams } from 'expo-router'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { getCard, saveCard } from '../../src/database'
-import { importPhotos, pickImages } from '../../src/photo'
 import { removePhotoIfUnreferenced } from '../../src/cardService'
 import type { Card } from '../../src/types'
-import { CardForm, MAX_PHOTOS } from '../../src/components/CardForm'
+import { useCardForm } from '../../src/hooks/useCardForm'
+import { CardForm } from '../../src/components/CardForm'
 import type { CardFormValues } from '../../src/components/CardForm'
 import { Dialog } from '../../src/components/Dialog'
 import { colors, fontSize, spacing } from '../../src/theme'
@@ -22,42 +22,16 @@ export default function EditCardScreen() {
   const { id } = useLocalSearchParams<{ id: string }>()
   const [card, setCard] = useState<Card | null>(null)
   const [loading, setLoading] = useState(true)
-  const { width: windowWidth } = useWindowDimensions()
-  const insets = useSafeAreaInsets()
   // 编辑页没有底部标签栏，只需要给系统手势条留出空白
+  const insets = useSafeAreaInsets()
   const bottomPadding = insets.bottom + spacing.xxl
-  // 和新建页保持同一个宽度口径，否则同一个表单在两个页面里预览大小不同
-  const cardWidth = Math.min(windowWidth - spacing.lg * 2, 480)
-  // 照片导入失败的提示（校验提示在 CardForm 内部，两页一致）
-  const [importError, setImportError] = useState<string | null>(null)
+  // 宽度、初始值、选图导入、导入失败提示都由两页共用的 hook 给出
+  const { cardWidth, initialValues, onAddPhotos, importErrorDialog } = useCardForm({ card })
 
   useEffect(() => {
     setCard(getCard(id))
     setLoading(false)
   }, [id])
-
-  const initialValues = useMemo<CardFormValues | null>(() => {
-    if (!card) return null
-    return {
-      date: card.date,
-      weather: card.weather,
-      mood: card.mood,
-      location: card.location,
-      caption: card.caption,
-      template: card.template,
-      photos: card.photoPaths,
-    }
-  }, [card])
-
-  const onAddPhotos = useCallback(async (currentCount: number) => {
-    if (currentCount >= MAX_PHOTOS) return []
-    const uris = await pickImages(MAX_PHOTOS - currentCount)
-    const added = await importPhotos(uris)
-    if (added.length === 0 && uris.length > 0) {
-      setImportError('所选照片无法读取，请换几张试试')
-    }
-    return added
-  }, [])
 
   /**
    * 编辑时从表单里移除一张照片。
@@ -135,13 +109,7 @@ export default function EditCardScreen() {
         onRemovePhoto={onRemovePhoto}
         bottomPadding={bottomPadding}
       />
-      <Dialog
-        visible={importError !== null}
-        title="导入失败"
-        message={importError ?? undefined}
-        actions={[{ label: '知道了' }]}
-        onRequestClose={() => setImportError(null)}
-      />
+      <Dialog {...importErrorDialog} />
     </View>
   )
 }

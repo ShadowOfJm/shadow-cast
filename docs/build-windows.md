@@ -8,11 +8,11 @@
 ## 快速开始
 
 ```bat
-REM 打包（会自动探测 JDK 17 与 Android SDK）
+REM 打包（会自动探测 JDK 17+ 与 Android SDK）
 scripts\build-apk.bat
 ```
 
-脚本依赖 `JAVA_HOME`（必须是 **JDK 17**，JDK 21/25 跑不了 Expo 58 的 Gradle 插件）、`ANDROID_HOME`、以及已装好的 `node_modules`。
+`JAVA_HOME`（指向 **JDK 17 及以上均可**，JDK 21/25 也支持 Expo 58 的 Gradle 插件）与 `ANDROID_HOME` 不强制要求预先设置：脚本会先检查它们，没设或版本不对时自动探测常见安装位置（与 `build-apk.sh` 一致），探测到后同时设置 `ANDROID_HOME` 与 `ANDROID_SDK_ROOT`（`patch-sdk-ninja.bat` 会读后者）。此外还需要已装好的 `node_modules`。若自动探测失败，可在 `scripts/build-apk.local.bat` 里显式设置 `JAVA_HOME` / `ANDROID_HOME`。
 
 本机特有的路径（代理、独立的 gradle 缓存目录、额外的 PATH 目录）写进 `scripts/build-apk.local.bat`：
 

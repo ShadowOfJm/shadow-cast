@@ -12,7 +12,7 @@
  */
 import { listCardsWithParseIssues } from './database'
 import { listPhotoFiles, listUnreferencedPhotoFiles } from './photo'
-import { THUMB_SUFFIX, getFileName } from './lib/photoPath'
+import { THUMB_SUFFIX, fileNameCandidates } from './lib/photoPath'
 
 export interface StorageHealth {
   /** 库里的卡片总数。 */
@@ -83,7 +83,11 @@ export function getStorageHealth(): StorageHealth {
       // `unknownPhotoPathCardIds` 了，不能同时算成「缺图」。
       continue
     }
-    const missing = card.photoPaths.some((path) => !originalNames.has(getFileName(path)))
+    // 与备份导出 / 孤儿清扫同一口径：uri 里的文件名可能是百分号编码，
+    // 磁盘上的真实名字是解码形式，两边候选名都试过才算「缺图」。
+    const missing = card.photoPaths.some(
+      (path) => !fileNameCandidates(path).some((name) => originalNames.has(name))
+    )
     if (missing) {
       missingPhotoCardIds.push(card.id)
     }

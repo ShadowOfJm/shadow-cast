@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Animated, Modal, Pressable, StyleSheet, Text, View } from 'react-native'
 import { colors, fontSize, lineHeight, radius, shadow, spacing } from '../theme'
 
@@ -34,7 +34,7 @@ export interface DialogProps {
 
 /** 进出场动画时长（毫秒）。160ms 足够被注意到，又不至于打断操作 */
 const ANIM_DURATION = 160
-/** 进场时的缩放起点 */
+/** 进场时的缩放起点，出场回到这个值 */
 const SCALE_FROM = 0.96
 
 /**
@@ -45,35 +45,63 @@ const SCALE_FROM = 0.96
  * 而且它的按钮顺序/文案长度在不同厂商 ROM 上不可控。
  *
  * 这里用 RN 的 `Modal`（`transparent` + `animationType="none"`）当容器，
- * 淡入与缩放全部自己用 `Animated` 做——不引新依赖，
- * 也比 `animationType="fade"` 多了缩放这一层，弹窗不会「凭空出现」。
+ * 淡入淡出与缩放全部自己用 `Animated` 做——不引新依赖，
+ * 也比 `animationType="fade"` 多了缩放这一层，弹窗不会「凭空出现/消失」。
  */
 export function Dialog({ visible, title, message, actions, onRequestClose }: DialogProps) {
+  // shown 与 visible 分离：visible 变 false 时先播完出场动画，再把 shown 置回 false 卸载。
+  // 少了这一层，关闭就是硬切——进场有 160ms 缩放，消失却没有过渡（见 Toast 的同款做法）。
+  const [shown, setShown] = useState(visible)
   const opacity = useRef(new Animated.Value(0)).current
   const scale = useRef(new Animated.Value(SCALE_FROM)).current
+  // 当前正在跑的动画。新动画开始前先停掉旧的，
+  // 否则「出场还没播完就重新打开」时旧动画的回调会把刚打开的弹窗一起关掉。
+  const animation = useRef<Animated.CompositeAnimation | null>(null)
 
-  // 每次变成可见都重播一次进场动画。
-  // 组件在不可见时并没有被卸载（只是不渲染内容），所以动画值要手动复位，
-  // 否则第二次打开时弹窗会直接以最终状态出现，没有淡入。
   useEffect(() => {
-    if (!visible) return
-    opacity.setValue(0)
-    scale.setValue(SCALE_FROM)
-    Animated.parallel([
+    animation.current?.stop()
+    if (visible) {
+      // 每次变成可见都重播一次进场动画：动画值要手动复位，
+      // 否则第二次打开时弹窗会直接以最终状态出现，没有淡入。
+      setShown(true)
+      opacity.setValue(0)
+      scale.setValue(SCALE_FROM)
+      animation.current = Animated.parallel([
+        Animated.timing(opacity, {
+          toValue: 1,
+          duration: ANIM_DURATION,
+          useNativeDriver: true,
+        }),
+        Animated.timing(scale, {
+          toValue: 1,
+          duration: ANIM_DURATION,
+          useNativeDriver: true,
+        }),
+      ])
+      animation.current.start()
+      return
+    }
+    // 收起：先播反向动画（淡出 + 缩回），播完再卸载。
+    // finished 为 false 说明被新的进场动画顶掉，这时不能把 shown 清掉，
+    // 否则刚重新打开的弹窗会立刻消失。
+    animation.current = Animated.parallel([
       Animated.timing(opacity, {
-        toValue: 1,
+        toValue: 0,
         duration: ANIM_DURATION,
         useNativeDriver: true,
       }),
       Animated.timing(scale, {
-        toValue: 1,
+        toValue: SCALE_FROM,
         duration: ANIM_DURATION,
         useNativeDriver: true,
       }),
-    ]).start()
+    ])
+    animation.current.start(({ finished }) => {
+      if (finished) setShown(false)
+    })
   }, [visible, opacity, scale])
 
-  // 关闭的三条路径统一走这一个函数：系统返回键、点遮罩、点按钮
+  // requestClose 只通知调用方把 visible 置回 false；真正的卸载交给上面的出场动画。
   const requestClose = () => {
     onRequestClose?.()
   }
@@ -84,9 +112,8 @@ export function Dialog({ visible, title, message, actions, onRequestClose }: Dia
     requestClose()
   }
 
-  // 不可见时什么都不渲染：连 Modal 都不挂，省掉一次原生视图，也避免
-  // 「看不见但还挡着触摸」的幽灵弹窗。
-  if (!visible) return null
+  // 出场动画播完前不卸载：连 Modal 都还挂着，保证缩放/淡出能被看见。
+  if (!shown) return null
 
   return (
     <Modal

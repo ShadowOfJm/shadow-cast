@@ -224,6 +224,44 @@ export function saveCard(card: Card): void {
   }
 }
 
+/**
+ * 批量写卡片，全部放进一次 `withTransactionSync`。
+ *
+ * 备份恢复必须原子：逐行 `saveCard()` 各自自动提交，进程被强杀会留下半套恢复，
+ * 而备份文件格式承诺的是「要么全有、要么全无」。一次事务保证中途失败时
+ * 已经写入的行全部回滚，调用方可以放心地整体重试。
+ *
+ * 空数组直接返回：不该为一趟空恢复开事务（也会让测试里的假库少一次无谓调用）。
+ */
+export function saveCards(cards: Card[]): void {
+  if (cards.length === 0) {
+    return;
+  }
+  const db = getDatabase();
+  const stmt = db.prepareSync(
+    'INSERT OR REPLACE INTO cards (id, date, weather, mood, location, caption, template, photoPaths, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+  );
+  try {
+    db.withTransactionSync(() => {
+      for (const card of cards) {
+        stmt.executeSync([
+          card.id,
+          card.date,
+          card.weather,
+          card.mood,
+          card.location,
+          card.caption,
+          card.template,
+          JSON.stringify(card.photoPaths),
+          card.createdAt,
+        ]);
+      }
+    });
+  } finally {
+    stmt.finalizeSync();
+  }
+}
+
 export function getCard(id: string): Card | null {
   const db = getDatabase();
   const stmt = db.prepareSync('SELECT * FROM cards WHERE id = ?');

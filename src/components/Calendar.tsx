@@ -1,7 +1,7 @@
 import { memo, useMemo } from 'react'
 import { Pressable, StyleSheet, Text, View } from 'react-native'
 import { MaterialCommunityIcons } from '@expo/vector-icons'
-import { buildMonthGrid, sameDay, toLocalDateString } from '../lib/date'
+import { buildMonthGrid, toLocalDateString } from '../lib/date'
 import { colors, fontSize, radius, spacing } from '../theme'
 import { SectionTitle } from './SectionTitle'
 
@@ -28,7 +28,19 @@ export const Calendar = memo(function Calendar({
 }: CalendarProps) {
   // 网格只随月份变，选中日期/其他表单输入不触发重算
   const { year, month: monthIndex, rows } = useMemo(() => buildMonthGrid(month), [month])
-  const today = new Date()
+  // 今天只算一次：原来每格都 new Date + sameDay 比一遍，一屏 42 格重复 42 次。
+  // 日历页挂在前台不会跨天，按会话起点固定即可。
+  const todayDateStr = useMemo(() => toLocalDateString(new Date()), [])
+  // day → 'YYYY-MM-DD' 预建映射，格子渲染时只查表，不再每格 new Date + 格式化。
+  const dayDateStrings = useMemo(() => {
+    const map = new Map<number, string>()
+    for (const row of rows) {
+      for (const day of row) {
+        if (day !== null) map.set(day, toLocalDateString(new Date(year, monthIndex, day)))
+      }
+    }
+    return map
+  }, [year, monthIndex, rows])
 
   const onPressDay = (day: number) => {
     const d = new Date(year, monthIndex, day)
@@ -62,8 +74,9 @@ export const Calendar = memo(function Calendar({
         <View key={ri} style={styles.dayRow}>
           {row.map((day, di) => {
             if (day === null) return <View key={di} style={styles.dayCell} />
-            const selected = selectedDate === toLocalDateString(new Date(year, monthIndex, day))
-            const isToday = sameDay(new Date(year, monthIndex, day), today)
+            const dateStr = dayDateStrings.get(day)!
+            const selected = selectedDate === dateStr
+            const isToday = dateStr === todayDateStr
             return (
               <Pressable
                 key={di}

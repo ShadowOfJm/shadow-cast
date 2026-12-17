@@ -86,6 +86,27 @@ export function getFileName(path: string): string {
 }
 
 /**
+ * 取路径最后一段（文件名）的候选写法。
+ *
+ * uri 里的文件名可能是百分号编码过的（`photo%20a.jpg`），而目录列举返回的
+ * `entry.name` 是解码后的原样（`photo a.jpg`）。判等时必须两边都试，否则
+ * 备份导出、孤儿清扫、体检和回收站还原会在同一个文件名上得出不同结论。
+ *
+ * 返回顺序：解码后的名字优先（磁盘上的真实名字通常是解码形式），
+ * 解码失败或无需解码时退回原样。
+ */
+export function fileNameCandidates(path: string): string[] {
+  const raw = getFileName(path);
+  try {
+    const decoded = decodeURIComponent(raw);
+    return decoded === raw ? [raw] : [decoded, raw];
+  } catch {
+    // 百分号编码坏了（不是合法转义）：只能用原样。
+    return [raw];
+  }
+}
+
+/**
  * 目录项是不是「我们自己的保留目录」（`photos/.trash/`）。
  *
  * 为什么按「点开头」判断而不是精确匹配 `.trash`：

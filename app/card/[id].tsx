@@ -41,7 +41,12 @@ export default function CardDetailScreen() {
   // 导出副本的图片是否全部解码 + 是否完成布局，两个条件都满足才允许截图
   const [imagesReady, setImagesReady] = useState(false)
   const [exportLaidOut, setExportLaidOut] = useState(false)
+  // 导出副本是否挂载。改为「点导出才挂载、截完就卸载」：
+  // 之前从进页面起就常驻一份离屏卡片，与预览共享 sunTimes/now，开销翻倍。
+  const [exportMounted, setExportMounted] = useState(false)
   const exportRef = useRef<ElementRef<typeof View>>(null)
+  // ready 的同步镜像：等待循环里读 ref，不依赖异步的 state 闭包。
+  const readyRef = useRef(false)
   const { width: windowWidth } = useWindowDimensions()
   const cardWidth = Math.min(windowWidth - spacing.lg * 2, 480)
   // 按目标像素反算 dp 宽度：原生像素 = dp × 密度，正好等于 EXPORT_WIDTH。
@@ -50,6 +55,9 @@ export default function CardDetailScreen() {
   // 现在换一张按这个宽度渲染的副本，截图不做任何缩放。
   const exportWidthDp = EXPORT_WIDTH / PixelRatio.get()
   const ready = imagesReady && exportLaidOut
+  useEffect(() => {
+    readyRef.current = ready
+  }, [ready])
 
   // 用 useFocusEffect 而不是 useEffect：从编辑页返回时详情页不会重新挂载，
   // 只在挂载时读一次库会一直显示编辑前的旧内容。
@@ -65,15 +73,50 @@ export default function CardDetailScreen() {
   // 就绪门控的兜底：正常情况下 onLoad/onLayout 都会回调，这个计时器会被清掉。
   // 只有回调没来时才用到——宁可极端情况下截到空白，也不能让按钮永久禁用、整页点不动。
   useEffect(() => {
-    if (ready) return
+    // 未挂载副本时不需要兜底计时器，否则会凭空把就绪状态翻成 true，
+    // 下一次导出就跳过等待直接截到空白。
+    if (!exportMounted || ready) return
     const timer = setTimeout(() => {
       setImagesReady(true)
       setExportLaidOut(true)
     }, READY_TIMEOUT_MS)
     return () => clearTimeout(timer)
-  }, [ready])
+  }, [exportMounted, ready])
 
   const onExportReadyChange = useCallback((value: boolean) => setImagesReady(value), [])
+
+  // 等导出副本就绪。挂载由 setState 驱动，state 更新与 onLoad/onLayout 都是异步的，
+  // 所以这里轮询同步镜像，最多等 READY_TIMEOUT_MS（上面的兜底计时器也会翻 ready）。
+  const waitForReady = useCallback(async () => {
+    const deadline = Date.now() + READY_TIMEOUT_MS
+    while (!readyRef.current && Date.now() < deadline) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 50))
+    }
+  }, [])
+
+  /**
+   * 挂上离屏导出副本 → 等它就绪 → 执行截图 → 卸载。
+   * 无论成功失败都在 finally 里卸载并复位，保证下一次导出重新等就绪。
+   */
+  const withExportCopy = useCallback(
+    async (fn: () => Promise<void>) => {
+      readyRef.current = false
+      setImagesReady(false)
+      setExportLaidOut(false)
+      setExportMounted(true)
+      try {
+        await waitForReady()
+        await fn()
+      } finally {
+        setBusy(null)
+        setExportMounted(false)
+        setImagesReady(false)
+        setExportLaidOut(false)
+        readyRef.current = false
+      }
+    },
+    [waitForReady]
+  )
 
   // 日出日落只算一次，预览与导出副本共用同一份结果和同一个 now：
   // 两处各自调 Date.now() 会让太阳点错开，同一张卡片的两张图不该有差异。
@@ -98,9 +141,11 @@ export default function CardDetailScreen() {
         setErrorDialog({ title: '无法导出', message: '需要相册写入权限才能保存图片' })
         return
       }
-      const uri = await captureCard()
-      await MediaLibrary.saveToLibraryAsync(uri)
-      showToast('已保存到相册')
+      await withExportCopy(async () => {
+        const uri = await captureCard()
+        await MediaLibrary.saveToLibraryAsync(uri)
+        showToast('已保存到相册')
+      })
     } catch (e) {
       setErrorDialog({ title: '导出失败', message: e instanceof Error ? e.message : String(e) })
     } finally {
@@ -116,8 +161,10 @@ export default function CardDetailScreen() {
         setErrorDialog({ title: '无法分享', message: '当前设备不支持系统分享' })
         return
       }
-      const uri = await captureCard()
-      await Sharing.shareAsync(uri, { mimeType: 'image/png', dialogTitle: '分享卡片' })
+      await withExportCopy(async () => {
+        const uri = await captureCard()
+        await Sharing.shareAsync(uri, { mimeType: 'image/png', dialogTitle: '分享卡片' })
+      })
     } catch (e) {
       setErrorDialog({ title: '分享失败', message: e instanceof Error ? e.message : String(e) })
     } finally {
@@ -177,7 +224,7 @@ export default function CardDetailScreen() {
             now={now}
           />
         </View>
-        {busy || !ready ? (
+        {busy ? (
           <View style={styles.exportingBar}>
             <ActivityIndicator />
             <Text style={styles.exportingText}>
@@ -209,30 +256,33 @@ export default function CardDetailScreen() {
         </Pressable>
       </ScrollView>
 
-      {/* 导出副本：挪到视口外但仍然真实渲染，截的永远是这张。
+      {/* 导出副本：只在点导出时挂载、截完立即卸载，避免常驻第二份完整卡片的开销。
+          挪到视口外但仍然真实渲染，截的永远是这张。
           不能用 display:'none' 或 opacity:0 —— Android 上那两种会截出空白图。
           collapsable={false} 防止这层被原生层当成无用容器优化掉。 */}
-      <View
-        ref={exportRef}
-        collapsable={false}
-        pointerEvents="none"
-        style={[styles.exportCopy, { width: exportWidthDp }]}
-        onLayout={() => setExportLaidOut(true)}
-      >
-        <CardView
-          date={card.date}
-          weather={card.weather}
-          mood={card.mood}
-          location={card.location}
-          caption={card.caption}
-          template={card.template}
-          photos={card.photoPaths}
-          width={exportWidthDp}
-          sunTimes={sunTimes}
-          now={now}
-          onReadyChange={onExportReadyChange}
-        />
-      </View>
+      {exportMounted && (
+        <View
+          ref={exportRef}
+          collapsable={false}
+          pointerEvents="none"
+          style={[styles.exportCopy, { width: exportWidthDp }]}
+          onLayout={() => setExportLaidOut(true)}
+        >
+          <CardView
+            date={card.date}
+            weather={card.weather}
+            mood={card.mood}
+            location={card.location}
+            caption={card.caption}
+            template={card.template}
+            photos={card.photoPaths}
+            width={exportWidthDp}
+            sunTimes={sunTimes}
+            now={now}
+            onReadyChange={onExportReadyChange}
+          />
+        </View>
+      )}
 
       <Dialog
         visible={errorDialog !== null}

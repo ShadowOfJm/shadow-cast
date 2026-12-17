@@ -4,6 +4,7 @@ import {
   ORPHAN_GRACE_MS,
   THUMB_SUFFIX,
   getFileName,
+  fileNameCandidates,
   getThumbnailPath,
   isReservedEntryName,
   isTrashExpired,
@@ -147,6 +148,39 @@ describe('getFileName', () => {
 
   it('末尾有斜杠时得到空串（目录不是文件）', () => {
     expect(getFileName('file:///data/photos/')).toBe('');
+  });
+
+  it('百分号编码的文件名保持原样（编码由候选名函数处理）', () => {
+    expect(getFileName('file:///data/photos/photo%20%E4%B8%AD.jpg')).toBe(
+      'photo%20%E4%B8%AD.jpg'
+    );
+  });
+
+  it('非 ASCII 文件名原样返回', () => {
+    expect(getFileName('file:///data/photos/照片-中文.jpg')).toBe('照片-中文.jpg');
+  });
+});
+
+describe('fileNameCandidates', () => {
+  it('纯 ASCII 无编码时只有一个候选名', () => {
+    expect(fileNameCandidates('file:///data/photos/1733-abc.jpg')).toEqual(['1733-abc.jpg']);
+  });
+
+  it('百分号编码：解码名优先，原样兜底', () => {
+    expect(fileNameCandidates('file:///data/photos/photo%20%E4%B8%AD.jpg')).toEqual([
+      'photo 中.jpg',
+      'photo%20%E4%B8%AD.jpg',
+    ]);
+  });
+
+  it('非 ASCII 输入不会被误解码', () => {
+    expect(fileNameCandidates('file:///data/photos/照片-中文.jpg')).toEqual(['照片-中文.jpg']);
+  });
+
+  it('坏的百分号转义不抛错，只返回原样', () => {
+    expect(fileNameCandidates('file:///data/photos/100%-broken.jpg')).toEqual([
+      '100%-broken.jpg',
+    ]);
   });
 });
 

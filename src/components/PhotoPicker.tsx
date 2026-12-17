@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { GestureResponderEvent, LayoutChangeEvent, PanResponderInstance } from 'react-native'
 import { Animated, Image, PanResponder, Pressable, StyleSheet, Text, View } from 'react-native'
 import { getDisplayPhotoPath } from '../photo'
@@ -60,6 +60,8 @@ function moveItem(list: string[], from: number, to: number): string[] {
 
 interface PhotoCellProps {
   path: string
+  /** 已解析好的缩略图 uri（缩略图存在就指缩略图，否则原图）。由父组件算好，格子内不再同步 stat */
+  thumbnailUri: string
   index: number
   /** 本格边长（dp）。0 表示网格还没测量出来 */
   size: number
@@ -89,8 +91,8 @@ interface PhotoCellProps {
  * - 长按判定期间手指移动超过阈值就取消计时器，「在缩略图上滑一下」仍然是滚列表。
  * - 删除叉是缩略图的兄弟节点而不是子节点，见下面 JSX 的注释。
  */
-function PhotoCell(props: PhotoCellProps) {
-  const { path, index, size, originX, originY, dragging, onRemove, onDragStart, onDragMove, onDragEnd } = props
+const PhotoCell = memo(function PhotoCell(props: PhotoCellProps) {
+  const { path, thumbnailUri, index, size, originX, originY, dragging, onRemove, onDragStart, onDragMove, onDragEnd } = props
 
   // 跟手位移。用 setValue 直接写、不走动画：手指的每一帧就是目标位置。
   const translate = useRef(new Animated.ValueXY({ x: 0, y: 0 })).current
@@ -226,14 +228,14 @@ function PhotoCell(props: PhotoCellProps) {
         onTouchEnd={disarm}
         onTouchCancel={disarm}
       >
-        <Image source={{ uri: getDisplayPhotoPath(path) }} style={styles.thumb} resizeMode="cover" />
+        <Image source={{ uri: thumbnailUri }} style={styles.thumb} resizeMode="cover" />
       </View>
       <Pressable style={styles.deleteBtn} onPress={() => onRemove(path)} accessibilityLabel="删除这张照片">
         <Text style={styles.deleteIcon}>×</Text>
       </Pressable>
     </Animated.View>
   )
-}
+})
 
 /**
  * 照片选择：分区标题（含已选张数）+ 添加入口 + 已选缩略图网格（带删除叉、长按拖拽排序）。
@@ -252,6 +254,12 @@ export const PhotoPicker = memo(function PhotoPicker({ photos, max, onAdd, onRem
   const dragIndexRef = useRef<number | null>(null)
   const dragStartIndexRef = useRef(0)
   const photosKey = photos.join('|')
+
+  // 缩略图 uri 按路径内容算一次：拖拽时 order 反复变，但每张图的真实显示路径不变。
+  // 之前在每个格子里调 getDisplayPhotoPath（内部一次 File.exists stat），
+  // 拖动时所有格子重渲染就会重复探测；这里以内容指纹为准预解析一次。
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const thumbnailUris = useMemo(() => new Map(photos.map((p) => [p, getDisplayPhotoPath(p)])), [photosKey])
 
   // 父组件换了照片（新增 / 删除 / 换卡片）时以 props 为准。
   // 拖拽期间父组件的 photos 不变，所以这条不会在拖动中途把顺序打回去。
@@ -336,6 +344,7 @@ export const PhotoPicker = memo(function PhotoPicker({ photos, max, onAdd, onRem
               <PhotoCell
                 key={path}
                 path={path}
+                thumbnailUri={thumbnailUris.get(path) ?? path}
                 index={index}
                 size={size}
                 originX={origin.x}

@@ -12,19 +12,26 @@ on:
         default: 'arm64-v8a'
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
+    concurrency:
+      group: release-${{ github.ref }}
+      cancel-in-progress: false
     steps:
       # fetch-depth: 0 —— 下面的版本检查要靠历史 tag 找到上一个发版的 versionCode，
       # 默认的浅克隆（depth 1、不带 tag）会让它永远找不到，检查形同虚设。
-      - uses: actions/checkout@v4
+      # Actions are pinned to the commit SHA their major-version tag pointed at
+      # (verified via `git ls-remote` / GitHub API on 2026-12-15). Keep the tag in
+      # the comment so the pin can be refreshed deliberately.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 20
           cache: npm
@@ -35,11 +42,25 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
+      - name: Test
+        run: npm test
+
       # 版本号防呆。Android 要求新包 versionCode 严格大于旧包，否则安装被拒，
       # 用户只能卸载重装 —— 而卸载会连同 SQLite 与照片一起删掉。
       # 上一个版本的 versionCode 在这里用 git 取（脚本本身不碰 git，只做纯判断）。
       - name: Check version
         run: |
+          # tag 名必须就是 v + package.json 的 version，防止发错版本（🟢17）。
+          # workflow_dispatch 时 GITHUB_REF_NAME 是分支名，不以 v 开头，跳过。
+          if [ -n "${GITHUB_REF_NAME:-}" ] && [[ "$GITHUB_REF_NAME" == v* ]]; then
+            TAG_VERSION="${GITHUB_REF_NAME#v}"
+            PKG_VERSION=$(node -p "require('./package.json').version")
+            if [ "$TAG_VERSION" != "$PKG_VERSION" ]; then
+              echo "::error::tag $GITHUB_REF_NAME 与 package.json version $PKG_VERSION 不一致；tag 必须是 v<package.json.version>。"
+              exit 1
+            fi
+            echo "tag $GITHUB_REF_NAME 与 package.json version $PKG_VERSION 一致 ✓"
+          fi
           previous_tag=$(git describe --tags --abbrev=0 "$GITHUB_SHA~1" 2>/dev/null || true)
           if [ -n "$previous_tag" ]; then
             echo "上一个发版 tag: $previous_tag"
@@ -60,7 +81,7 @@ jobs:
           node scripts/check-version.js
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: '17'
@@ -70,7 +91,7 @@ jobs:
       # "Failed to find package 'tools'" before any build step runs. The runner
       # image already ships platform-tools, so ask for nothing else.
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
         with:
           packages: platform-tools
 
@@ -90,46 +111,25 @@ jobs:
       # once the native project has been generated, so hashing it before
       # that would always produce an empty hash.
       - name: Cache Gradle
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-${{ hashFiles('android/**/*.gradle*') }}
+          key: gradle-${{ runner.os }}-${{ hashFiles('android/**/*.gradle*', 'android/gradle/wrapper/gradle-wrapper.properties', 'app.json', 'package.json') }}
           restore-keys: gradle-${{ runner.os }}-
 
-      # Release signing. Two paths, in priority order:
-      #
-      #  1. A private certificate from the repository secrets. If those are
-      #     configured they win - inject-signing.js writes the signingConfig
-      #     and apply-release-signing.js then refuses to touch it.
-      #  2. The committed certificate under signing/. It is a *public*
-      #     release certificate (see README), not a private secret: it has to
-      #     live in the repository so that every build - on any machine -
-      #     reproduces the exact same key. Users can only upgrade in place
-      #     if the certificate never changes.
+      # Release signing. Always use the committed certificate under signing/:
+      # it is a *public* release certificate (see README), not a private
+      # secret. It has to live in the repository so that every build - on any
+      # machine - reproduces the exact same key. Users can only upgrade in
+      # place if the certificate never changes, so there is deliberately no
+      # path here to swap in a different (private) certificate.
       - name: Restore signing keystore
-        id: signing
-        env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-        run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > android/app/release.keystore
-            node scripts/inject-signing.js
-            echo "signed=private" >> "$GITHUB_OUTPUT"
-          else
-            echo "::notice::No KEYSTORE_BASE64 secret - signing with the committed certificate in signing/shadow-cast.keystore (the same one every released APK uses)."
-            node scripts/apply-release-signing.js
-            echo "signed=committed" >> "$GITHUB_OUTPUT"
-          fi
+        run: node scripts/apply-release-signing.js
 
       - name: Build release APK
         working-directory: android
-        env:
-          KEYSTORE_FILE: release.keystore
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           ./gradlew assembleRelease --no-daemon \
             -PreactNativeArchitectures=${{ github.event.inputs.abi || 'arm64-v8a' }}
@@ -145,7 +145,9 @@ jobs:
           "$BUILD_TOOLS/apksigner" verify --print-certs "$APK" | tee apk-cert.txt
           SHA256=$(grep -i "SHA-256 digest" apk-cert.txt | head -1 | sed -E 's/.*: *//')
           echo "APK certificate SHA-256: $SHA256"
-          if [ "$SHA256" != "fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c" ]; then
+          # 单一权威来源：scripts/release-cert.json（README 里展示的是同一份值）。
+          EXPECTED_SHA256=$(node -p "require('./scripts/release-cert.json').sha256")
+          if [ "$SHA256" != "$EXPECTED_SHA256" ]; then
             echo "::error::The APK certificate does not match the published one ($SHA256). Shipping it would break in-place upgrades for every existing user."
             exit 1
           fi
@@ -159,7 +161,7 @@ jobs:
           cp android/app/build/outputs/apk/release/app-release.apk dist/shadow-cast-release.apk
 
       - name: Upload APK as workflow artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: shadow-cast-release
           path: dist/shadow-cast-release.apk
@@ -167,7 +169,9 @@ jobs:
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+        permissions:
+          contents: write
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           files: dist/shadow-cast-release.apk
           generate_release_notes: true

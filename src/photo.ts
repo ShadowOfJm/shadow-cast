@@ -12,22 +12,24 @@ import { photosDir, trashDir } from './photosDir'
 // 这些都是「误删照片」事故的核心判据，必须有测试覆盖，而本文件没法在 node 下加载。
 import {
   THUMB_SUFFIX,
-  getFileName,
+  fileNameCandidates,
   getThumbnailPath,
   isReservedEntryName,
   isTrashExpired,
   makeTrashEntryName,
   parseTrashEntryName,
 } from './lib/photoPath'
+import { randomSuffix } from './lib/id'
+import {
+  computeTargetSize,
+  computeThumbSize,
+} from './lib/photoSize'
 
 export { getThumbnailPath }
 // 宽限期常量也从这里转出：调用方（清扫、数据体检界面）多半是 import `photo.ts`
 // 而不是零依赖的 lib，定义仍然只有 lib 里那一份。
 export { ORPHAN_GRACE_MS } from './lib/photoPath'
 
-const MAX_EDGE = 1600
-/** 列表缩略图长边。history 的格子是 64dp，256px 在 3x 屏上还有余量。 */
-const THUMB_MAX_EDGE = 256
 /** 同时解码的图片数量上限。1600px 位图很占内存，低端机并发太高会 OOM。 */
 const IMPORT_CONCURRENCY = 2
 /**
@@ -47,10 +49,6 @@ const HASH_LENGTH = 16
  */
 const PHOTOS_READY_TIMEOUT_MS = 5000
 
-function randomSuffix(): string {
-  return Math.random().toString(36).slice(2, 8)
-}
-
 function buildFileName(): string {
   return `${Date.now()}-${randomSuffix()}.jpg`
 }
@@ -67,6 +65,8 @@ const photosReady = new Promise<void>((resolve) => {
  * 只建一次，后续等待复用同一个 promise。
  */
 let photosReadyTimeout: Promise<void> | null = null
+/** 兜底超时是否触发过：触发后说明清扫「可能仍在跑」，导入必须靠互斥锁兜底。 */
+let photosReadyTimedOut = false
 
 /**
  * 等启动清扫结束再动照片目录。
@@ -83,10 +83,21 @@ export function whenPhotosReady(): Promise<void> {
   }
   if (!photosReadyTimeout) {
     photosReadyTimeout = new Promise<void>((resolve) => {
-      setTimeout(resolve, PHOTOS_READY_TIMEOUT_MS)
+      setTimeout(() => {
+        photosReadyTimedOut = true
+        resolve()
+      }, PHOTOS_READY_TIMEOUT_MS)
     })
   }
   return Promise.race([photosReady, photosReadyTimeout])
+}
+
+/**
+ * 5s 兜底是否触发过。超时后「就绪」不再可靠，导入方必须持有互斥锁
+ * 才能保证不与仍在运行的启动清扫并发（见 `withPhotosBusyLock`）。
+ */
+export function hasPhotosReadyTimedOut(): boolean {
+  return photosReadyTimedOut
 }
 
 /**
@@ -99,28 +110,24 @@ export function markPhotosReady(): void {
   resolvePhotosReady = null
 }
 
-function computeTargetSize(width: number, height: number): { width: number; height: number } {
-  const longest = Math.max(width, height)
-  if (longest <= MAX_EDGE) {
-    return { width, height }
-  }
-  const scale = MAX_EDGE / longest
-  return {
-    width: Math.round(width * scale),
-    height: Math.round(height * scale),
-  }
-}
+/* ---------------- 与启动清扫互斥的忙锁 ---------------- */
 
-function computeThumbSize(width: number, height: number): { width: number; height: number } {
-  const longest = Math.max(width, height)
-  if (longest <= THUMB_MAX_EDGE) {
-    return { width, height }
-  }
-  const scale = THUMB_MAX_EDGE / longest
-  return {
-    width: Math.max(1, Math.round(width * scale)),
-    height: Math.max(1, Math.round(height * scale)),
-  }
+/**
+ * 照片目录操作的串行锁，尾指针永远是一个已吞掉异常的 promise。
+ *
+ * 启动清扫（`sweepOrphanPhotos`）和备份恢复（`importBackup`）都会往 photos/
+ * 写文件并读库；两者并发时清扫会把「已落盘、卡片还没写库」的照片当孤儿移走，
+ * 恢复出的卡片就是一片空白。仅靠 `whenPhotosReady()` 不够：5s 兜底超时后
+ * 清扫可能仍在跑（见 `hasPhotosReadyTimedOut`）。所以两个入口都持有同一把锁，
+ * 由锁保证互斥，兜底超时只负责「不再无限等待」，不负责放行并发。
+ */
+let photosBusyTail: Promise<unknown> = Promise.resolve()
+
+export function withPhotosBusyLock<T>(action: () => Promise<T>): Promise<T> {
+  // 前一个任务无论成功失败都不阻断后一个；action 的异常原样抛给自己的调用方。
+  const run = photosBusyTail.then(action, action)
+  photosBusyTail = run.then(() => undefined, () => undefined)
+  return run
 }
 
 /**
@@ -158,6 +165,29 @@ async function writeThumbnail(originalPath: string, width: number, height: numbe
     await new File(result.uri).move(new File(getThumbnailPath(originalPath)), { overwrite: true })
   } catch {
     // 缩略图生成失败不影响原图可用，列表会退回加载原图。
+  }
+}
+
+/**
+ * 恢复备份后的缩略图补生成。
+ *
+ * 备份只含原图字节（缩略图可再生）。恢复出来的原图没有缩略图时，
+ * _history 列表要每次解码 1600px 位图，低端机上明显卡顿。这里读取图片尺寸
+ * 后复用「缺缩略图则补生成」的同一条路径：尺寸读不出来就跳过（缩略图是可再生的
+ * 加速产物，失败不该让整次恢复回滚）。
+ */
+export async function ensureThumbnailForRestoredPhoto(originalPath: string): Promise<void> {
+  if (hasThumbnail(originalPath)) {
+    return
+  }
+  let size: { width: number; height: number } | null = null
+  try {
+    size = await Image.getSize(originalPath)
+  } catch {
+    size = null
+  }
+  if (size && size.width > 0 && size.height > 0) {
+    await writeThumbnail(originalPath, size.width, size.height)
   }
 }
 
@@ -462,8 +492,12 @@ export function listUnreferencedPhotoFiles(referencedPaths: string[]): string[] 
   }
   const keep = new Set<string>()
   for (const path of referencedPaths) {
-    keep.add(getFileName(path))
-    keep.add(getFileName(getThumbnailPath(path)))
+    for (const name of fileNameCandidates(path)) {
+      keep.add(name)
+    }
+    for (const name of fileNameCandidates(getThumbnailPath(path))) {
+      keep.add(name)
+    }
   }
   let entries: (Directory | File)[] = []
   try {
@@ -481,7 +515,9 @@ export function listUnreferencedPhotoFiles(referencedPaths: string[]): string[] 
     if (!(entry instanceof File)) {
       continue
     }
-    if (!keep.has(getFileName(entry.uri))) {
+    // 候选名口径与备份导出一致：uri 可能是百分号编码，目录列举是解码后的名字。
+    const names = fileNameCandidates(entry.uri)
+    if (!names.some((name) => keep.has(name))) {
       orphans.push(entry.uri)
     }
   }
@@ -605,8 +641,18 @@ export function purgeExpiredTrash(now: number = Date.now()): number {
   let deleted = 0
   for (const file of listTrashFiles()) {
     const { enteredAt } = parseTrashEntryName(file.name)
-    // 时间戳认不出来时退回文件 mtime；两者都读不到就保留。
-    const reference = enteredAt ?? file.lastModified
+    // 时间戳认不出来时退回文件 mtime；读不到 / 0 / 负数 / 非有限值都视为未知并保留。
+    // `file.lastModified` 在某些环境会抛（权限 / 文件系统不支持），必须纳入 try/catch。
+    let fallback: number | null = null
+    try {
+      const mtime = file.lastModified
+      if (typeof mtime === 'number' && mtime > 0 && Number.isFinite(mtime)) {
+        fallback = mtime
+      }
+    } catch {
+      // 读不到 mtime 就保留。
+    }
+    const reference = enteredAt ?? fallback
     if (!isTrashExpired(reference, now)) {
       continue
     }
@@ -647,8 +693,12 @@ export async function restoreFromTrash(referencedPaths: string[]): Promise<numbe
   }
   const wanted = new Set<string>()
   for (const path of referencedPaths) {
-    wanted.add(getFileName(path))
-    wanted.add(getFileName(getThumbnailPath(path)))
+    for (const name of fileNameCandidates(path)) {
+      wanted.add(name)
+    }
+    for (const name of fileNameCandidates(getThumbnailPath(path))) {
+      wanted.add(name)
+    }
   }
   let restored = 0
   for (const name of wanted) {
