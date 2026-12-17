@@ -91,11 +91,20 @@ const indent = '        ' // signingConfigs 块内使用的缩进（见下方 re
 // 用上面同一个健壮的 buildTypes 片段做替换，避免只凭一个宽松正则把别处的同名行改掉。
 gradle = gradle.replace(
   releaseBlockPattern,
-  (fullMatch) =>
-    fullMatch.replace(
-      /signingConfig\s+signingConfigs\.[A-Za-z_][\w]*/,
-      'signingConfig signingConfigs.release'
+  (fullMatch) => {
+    // release 块是 fullMatch 的结尾，替换最后出现的那处 signingConfig 行；
+    // debug 块排在它前面，绝不能误伤。早先这里用的是不带 g 的 replace,
+    // 只会改到第一处（debug 块），release 块原封不动 —— 注入后校验因此必然失败。
+    const sigLine = /signingConfig\s+signingConfigs\.[A-Za-z_][\w]*/g
+    let m, last = null
+    while ((m = sigLine.exec(fullMatch)) !== null) last = m
+    if (!last) return fullMatch
+    return (
+      fullMatch.slice(0, last.index) +
+      'signingConfig signingConfigs.release' +
+      fullMatch.slice(last.index + last[0].length)
     )
+  }
 )
 
 // 在 signingConfigs 块里追加 release 配置。
