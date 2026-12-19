@@ -33,7 +33,12 @@ import { photosDir } from './photosDir';
 import { THUMB_SUFFIX, fileNameCandidates } from './lib/photoPath';
 import { bytesEqual, isSafePhotoName, splitName } from './lib/photoName';
 import { randomSuffix } from './lib/id';
-import { CITY_SETTING_KEY } from './lib/settingKeys';
+import {
+  CITY_SETTING_KEY,
+  LATITUDE_KEY,
+  LOCATION_MODE_KEY,
+  LONGITUDE_KEY,
+} from './lib/settingKeys';
 import {
   ensureThumbnailForRestoredPhoto,
   hasPhotosReadyTimedOut,
@@ -186,11 +191,13 @@ export async function exportBackup(): Promise<{
     ),
     createdAt: card.createdAt,
   }));
-  // 设置（城市）：v1 备份丢掉它，恢复后日光弧线就没了。
+  // 设置（城市或定位坐标）：v1 备份丢掉它，恢复后日光弧线就没了。
   const allSettings: Record<string, string> = {};
-  const city = getSetting(CITY_SETTING_KEY);
-  if (city !== null) {
-    allSettings[CITY_SETTING_KEY] = city;
+  for (const key of [CITY_SETTING_KEY, LOCATION_MODE_KEY, LATITUDE_KEY, LONGITUDE_KEY]) {
+    const value = getSetting(key);
+    if (value !== null) {
+      allSettings[key] = value;
+    }
   }
 
   const manifest: BackupManifest = {
@@ -338,12 +345,21 @@ async function importBackupLocked(): Promise<ImportBackupResult> {
   }
   const { manifest, photos } = decoded;
 
-  // v2 备份带 settings：恢复城市（缺字段走兼容分支，保留本机设置）。
-  if (manifest.settings && typeof manifest.settings.city === 'string') {
-    try {
-      setSetting(CITY_SETTING_KEY, manifest.settings.city);
-    } catch {
-      // 设置写失败不该让整次卡片恢复回滚：城市可重选，卡片不可再生。
+  // v2 备份带 settings：恢复所有设置（城市或定位坐标）。
+  // 老备份缺新键时按默认 city 模式走；v1 没有 settings 字段则保留本机设置。
+  if (manifest.settings) {
+    // 老 v2 备份只有 city，没有 locationMode：显式写回 'city'，
+    // 否则本机残留的 gps 模式/坐标会继续生效，与「按默认 city 分支走」不符。
+    const settings =
+      manifest.settings[LOCATION_MODE_KEY] === undefined
+        ? { ...manifest.settings, [LOCATION_MODE_KEY]: 'city' }
+        : manifest.settings;
+    for (const [key, value] of Object.entries(settings)) {
+      try {
+        setSetting(key, value);
+      } catch {
+        // 单个设置写失败不该让整次卡片恢复回滚：设置可重选，卡片不可再生。
+      }
     }
   }
 

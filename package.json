@@ -1,6 +1,6 @@
 {
   "name": "shadow-cast",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "main": "expo-router/entry",
   "private": true,
   "description": "纯本地离线照片卡片 App — 把一天的照片、天气、心情和地点合成一张「影子卡片」。",
@@ -41,6 +41,7 @@
     "expo-image-manipulator": "~58.0.16",
     "expo-image-picker": "~58.0.10",
     "expo-linking": "~58.0.17",
+    "expo-location": "~58.0.24",
     "expo-media-library": "~58.0.15",
     "expo-router": "~58.0.35",
     "expo-sharing": "~58.0.24",

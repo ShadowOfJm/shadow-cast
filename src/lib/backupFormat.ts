@@ -94,7 +94,8 @@ export interface BackupManifest {
   cards: BackupCardEntry[];
   photos: BackupPhotoEntry[];
   /**
-   * 全局设置（`settings` 表的键值对，目前是城市）。
+   * 全局设置（`settings` 表的键值对，目前是城市或定位坐标
+   * `locationMode` / `latitude` / `longitude`）。
    * v1 备份没有这个字段，恢复时保留本机设置、不覆盖。
    */
   settings?: Record<string, string>;

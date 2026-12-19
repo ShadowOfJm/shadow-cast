@@ -6,3 +6,6 @@
  * 不需要的依赖（后者会导致 vitest 在 node 环境下解析失败）。
  */
 export const CITY_SETTING_KEY = 'city'
+export const LOCATION_MODE_KEY = 'locationMode' // 'city' | 'gps'
+export const LATITUDE_KEY = 'latitude'
+export const LONGITUDE_KEY = 'longitude'

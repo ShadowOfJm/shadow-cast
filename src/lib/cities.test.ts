@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { CITIES, getCity } from './cities';
+import { resolveLocation } from './location';
 
 /**
  * 城市表的用例。
@@ -61,11 +62,16 @@ describe('getCity', () => {
     }
   });
 
-  it('未知 id / 空串返回 null（调用方据此整条弧线不渲染）', () => {
-    // 不能返回兜底城市：用户没选过城市却出现一条北京弧线，比没有弧线更糟
+  it('未知 id / 空串仍返回 null；未设置时由 resolveLocation 兜底上海', () => {
     expect(getCity('atlantis')).toBeNull();
     expect(getCity('')).toBeNull();
     // 中文名不是 id，查不到才是对的
     expect(getCity('北京')).toBeNull();
+    // 没设置过位置时按上海兜底并标 isDefault=true；兜底只发生在读取时，城市表本身不被污染
+    expect(resolveLocation(null, null, null, null)).toEqual({
+      latitude: 31.2304,
+      longitude: 121.4737,
+      isDefault: true,
+    });
   });
 });

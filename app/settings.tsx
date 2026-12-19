@@ -1,7 +1,11 @@
-import { Linking, Pressable, ScrollView, Text, View } from 'react-native'
+import { Linking, Modal, Platform, Pressable, ScrollView, Text, View } from 'react-native'
 import { StyleSheet } from 'react-native'
 import { useCallback, useState } from 'react'
 import Constants from 'expo-constants'
+// 用 next 接口：旧接口 getCurrentPositionAsync 在国内无 GMS 机型上走 Google
+// 融合定位，拿不到坐标就抛 CurrentLocationIsUnavailableException。next 接口
+// 默认 Fallback: GMS -> Android，能在无 GMS 时回退到系统 LocationManager。
+import { Location, LocationProvider } from 'expo-location/next'
 import { useFocusEffect } from 'expo-router'
 import { clearAllWithPhotos } from '../src/cardService'
 import { exportBackup, importBackup } from '../src/backup'
@@ -9,8 +13,15 @@ import { getSetting, setSetting } from '../src/database'
 import { getStorageHealth } from '../src/storageHealth'
 import type { StorageHealth } from '../src/storageHealth'
 import { CITIES, getCity } from '../src/lib/cities'
-import { CITY_SETTING_KEY } from '../src/lib/settingKeys'
+import { resolveLocation } from '../src/lib/location'
+import {
+  CITY_SETTING_KEY,
+  LATITUDE_KEY,
+  LOCATION_MODE_KEY,
+  LONGITUDE_KEY,
+} from '../src/lib/settingKeys'
 import { formatBytes } from '../src/lib/feedback'
+import { formatGpsLocation } from '../src/lib/nearbyCity'
 import { Dialog } from '../src/components/Dialog'
 import { showToast } from '../src/components/Toast'
 import { TabBar } from '../src/components/TabBar'
@@ -28,18 +39,27 @@ export default function SettingsScreen() {
   // 用户报问题时说不清到底装的哪一版。取不到就如实显示「未知」。
   const version = Constants.expoConfig?.version ?? '未知'
   const bottomPadding = useTabBarPadding()
-  // 城市用 state 而不是每次渲染都读库：设置页会重渲染（改状态、弹窗），
-  // 每渲染一次就同步查一次 SQLite 没必要。初始值用惰性初始化读一次。
+  // 位置相关设置（手选城市 / 来源模式 / 经纬度）用 state 而不是每次渲染都读库：
+  // 设置页会重渲染（改状态、弹窗），每渲染一次就同步查一次 SQLite 没必要。
+  // 初始值用惰性初始化读一次；每次操作成功后再同步更新 state。
   const [cityId, setCityId] = useState<string>(() => getSetting(CITY_SETTING_KEY) ?? '')
+  const [locationMode, setLocationMode] = useState<string | null>(() => getSetting(LOCATION_MODE_KEY))
+  const [latitudeText, setLatitudeText] = useState<string | null>(() => getSetting(LATITUDE_KEY))
+  const [longitudeText, setLongitudeText] = useState<string | null>(() => getSetting(LONGITUDE_KEY))
   const city = getCity(cityId)
+  // 「当前」行用 resolveLocation 判断是否走上海兜底：它只看当前 state（含恢复备份后的重读），
+  // 不依赖 hook 的 focusEpoch 缓存，页内改设置后立刻准确。兜底只在读取时发生，不写库。
+  const location = resolveLocation(locationMode, latitudeText, longitudeText, cityId)
   // 清空全部数据的二次确认弹窗
   const [clearVisible, setClearVisible] = useState(false)
+  // 城市选择弹层：把 31 个胶囊收进点开的弹层里，设置页平时不再平铺一长串
+  const [cityPickerVisible, setCityPickerVisible] = useState(false)
   // 「无法打开支持页」的提示弹窗
   const [supportError, setSupportError] = useState<string | null>(null)
   // 备份 / 恢复失败时的提示弹窗
   const [backupError, setBackupError] = useState<{ title: string; message: string } | null>(null)
-  // 正在进行的耗时操作：导出备份 / 从备份恢复
-  const [busy, setBusy] = useState<'export' | 'import' | null>(null)
+  // 正在进行的耗时操作：导出备份 / 从备份恢复 / 定位
+  const [busy, setBusy] = useState<'export' | 'import' | 'location' | null>(null)
   // 数据体检结果。进页面先跑一次，之后每次备份/恢复/清空完再跑一次。
   const [health, setHealth] = useState<StorageHealth | null>(null)
 
@@ -47,20 +67,98 @@ export default function SettingsScreen() {
     setHealth(getStorageHealth())
   }, [])
 
+  // 从库里重读位置相关设置。备份恢复会直接写 settings 表，写完得把 state 同步回来，
+  // 否则「当前」行和胶囊高亮还停在被恢复前的旧值。
+  const refreshLocation = useCallback(() => {
+    setCityId(getSetting(CITY_SETTING_KEY) ?? '')
+    setLocationMode(getSetting(LOCATION_MODE_KEY))
+    setLatitudeText(getSetting(LATITUDE_KEY))
+    setLongitudeText(getSetting(LONGITUDE_KEY))
+  }, [])
+
   // 用 useFocusEffect 而不是 useEffect：设置页是常驻标签页，不会因为切走再切回来
   // 而重新挂载，用户在历史页删过卡片之后回到这里，体检数字必须是最新的。
   useFocusEffect(
     useCallback(() => {
       refreshHealth()
-    }, [refreshHealth])
+      refreshLocation()
+    }, [refreshHealth, refreshLocation])
   )
 
   const onSelectCity = useCallback((next: string) => {
     // 先落库再改 state：写失败（磁盘满之类）时界面不会显示一个其实没存住的城市，
     // 用户下次进详情页才发现弧线没变化会更困惑。
     setSetting(CITY_SETTING_KEY, next)
+    // 手选即切回 city 模式；经纬度两个键保留不动（老版本 App 只读 city，留着做兜底）。
+    setSetting(LOCATION_MODE_KEY, 'city')
     setCityId(next)
+    setLocationMode('city')
   }, [])
+
+  /**
+   * 使用当前位置（一次性定位）。
+   *
+   * 只在用户点按时才申请前台定位权限并取一次坐标：不在页面加载时申请，
+   * 不常驻监听，不联网。定位后「当前」行用内置城市表离线匹配出最近城市名，
+   * 不走 expo-location 的联网反查。权限被拒绝或取位置失败时只 toast，
+   * 原有设置原样保留，不写任何半截坐标。
+   * 成功后保留 city 值不覆盖：老版本 App 只读 city，用户关掉定位权限后也能退回手选。
+   *
+   * 定位实现走 expo-location 的 next 接口，Android 上显式选系统 LocationManager：
+   * 旧接口走 GMS 融合定位，国内无 Google Play 的机型拿不到坐标会直接报错。
+   * next 的 getPosition 在拿不到新 fix 时回退到最近一次已知位置，更适合这种
+   * 点一次、粗精度就够（算日光弧线）的场景。
+   */
+  const onUseCurrentLocation = useCallback(async () => {
+    if (busy) return
+    setBusy('location')
+    try {
+      const { granted } = await Location.requestForegroundPermissions()
+      if (!granted) {
+        showToast('需要定位权限才能用当前位置', 'error')
+        return
+      }
+      if (Platform.OS === 'android') {
+        // 显式用系统定位，彻底绕开 GMS；这行在 iOS 上不可用，故按平台隔离
+        Location.setLocationProvider(LocationProvider.Android())
+      }
+      // maxCachedAge 放宽到 5 分钟：算日出日落只需粗坐标，允许用近期缓存，
+      // 免得室内/GPS 冷启动时干等一个新 fix。15 秒还没结果就按 last known 返回。
+      const position = await Location.getPosition({ maxCachedAge: 300, timeout: 15 })
+      if (!position) {
+        showToast('定位失败：设备暂时没有可用的位置，请到室外再试', 'error')
+        return
+      }
+      const { latitude, longitude } = position.coordinates
+      // 两个坐标都合法才落库：避免写入半截/非法坐标让「当前」和弧线算错
+      if (
+        !Number.isFinite(latitude) ||
+        !Number.isFinite(longitude) ||
+        latitude < -90 ||
+        latitude > 90 ||
+        longitude < -180 ||
+        longitude > 180
+      ) {
+        showToast('定位失败：返回的坐标无效', 'error')
+        return
+      }
+      const nextLatitude = String(latitude)
+      const nextLongitude = String(longitude)
+      // 先写坐标、最后写 locationMode：模式切到 gps 时两个坐标一定已经就位
+      setSetting(LATITUDE_KEY, nextLatitude)
+      setSetting(LONGITUDE_KEY, nextLongitude)
+      setSetting(LOCATION_MODE_KEY, 'gps')
+      setLatitudeText(nextLatitude)
+      setLongitudeText(nextLongitude)
+      setLocationMode('gps')
+      showToast('已使用当前位置')
+    } catch (e) {
+      const reason = e instanceof Error ? e.message : String(e)
+      showToast(`定位失败：${reason}`, 'error')
+    } finally {
+      setBusy(null)
+    }
+  }, [busy])
 
   const onClear = () => {
     setClearVisible(true)
@@ -116,9 +214,11 @@ export default function SettingsScreen() {
       setBackupError({ title: '从备份恢复', message })
     } finally {
       setBusy(null)
+      // 恢复备份可能改写了位置设置，结束后重读一次让界面和库里一致
+      refreshLocation()
       refreshHealth()
     }
-  }, [busy, refreshHealth])
+  }, [busy, refreshHealth, refreshLocation])
 
   /**
    * 打开支持页面。
@@ -137,6 +237,23 @@ export default function SettingsScreen() {
       setSupportError(`请手动访问：${SUPPORT_URL}`)
     }
   }
+
+  // 「当前」行：gps 模式用最近城市名标注「定位」（离线匹配，境外/太远退回经纬度）；
+  // 手选模式显示城市名；从未设置过（resolveLocation 的 isDefault）显示「默认（上海）」。
+  let currentLocation: string
+  if (locationMode === 'gps') {
+    // 坐标缺失/非法时不冒充「定位」；此时 useSunTimes 也算不出弧线
+    currentLocation = formatGpsLocation(latitudeText, longitudeText) ?? '未选择'
+  } else if (city) {
+    currentLocation = city.name
+  } else if (location?.isDefault) {
+    currentLocation = '默认（上海）'
+  } else {
+    currentLocation = '未选择'
+  }
+  // 「选择城市」按钮：手选模式带出当前城市名，gps 模式下 city 只是保留的上次手选、
+  // 不是生效来源，就不冒充当前值，只写「选择城市」。
+  const cityButtonText = locationMode !== 'gps' && city ? `${city.name} ›` : '选择城市 ›'
 
   return (
     <View style={styles.container}>
@@ -159,35 +276,51 @@ export default function SettingsScreen() {
         </View>
 
         {/*
-          所在城市：只用于算日出日落（卡片上的日光弧线）。
-          不做定位：产品约束是不发网络请求、不额外要权限，而且卡片记的是
-          「用户觉得自己在哪」，手动选比 GPS 更符合意图（出差时也可能想按家里算）。
-          没选城市时弧线整条不渲染，所以这里给一句说明，让用户知道为什么卡片上没那条线。
+          日出日落位置：只用于算卡片上的日光弧线（不影响其他内容）。
+          来源有两种：点「选择城市」在弹层里手选，或点「使用当前位置」一次性取 GPS 经纬度。
+          定位只在点按时申请权限并读取一次，不在启动时定位，不联网；
+          位置用内置城市表离线匹配出最近城市名显示，不上传坐标。
+          没设置过时由 useSunTimes 按上海兜底并标 isDefault，这里只显示「默认（上海）」，不写库。
         */}
-        <Text style={styles.groupTitle}>所在城市</Text>
+        <Text style={styles.groupTitle}>日出日落位置</Text>
         <View style={styles.group}>
           <View style={[styles.row, styles.rowDivided]}>
             <Text style={styles.rowLabel}>当前</Text>
-            <Text style={styles.rowValue}>{city ? city.name : '未选择'}</Text>
+            <Text style={[styles.rowValue, styles.currentValue]}>{currentLocation}</Text>
           </View>
-          <View style={styles.cityWrap}>
-            {CITIES.map((item) => {
-              const active = item.id === cityId
-              return (
-                <Pressable
-                  key={item.id}
-                  style={[styles.cityChip, active && styles.cityChipActive]}
-                  onPress={() => onSelectCity(item.id)}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: active }}
-                  accessibilityLabel={`城市 ${item.name}`}
-                >
-                  <Text style={[styles.cityChipText, active && styles.cityChipTextActive]}>{item.name}</Text>
-                </Pressable>
-              )
-            })}
-          </View>
-          <Text style={styles.cityHint}>用于计算卡片上的日出日落弧线，不影响其他内容。</Text>
+          <Pressable
+            style={({ pressed }) => [
+              styles.locationBtn,
+              pressed && styles.locationBtnPressed,
+              busy !== null && styles.rowDisabled,
+            ]}
+            onPress={() => void onUseCurrentLocation()}
+            disabled={busy !== null}
+            accessibilityRole="button"
+            accessibilityLabel="使用当前位置"
+            accessibilityState={{ disabled: busy !== null, busy: busy === 'location' }}
+          >
+            <Text style={styles.locationBtnText}>
+              {busy === 'location' ? '定位中…' : '使用当前位置'}
+            </Text>
+          </Pressable>
+          <Pressable
+            style={({ pressed }) => [
+              styles.locationBtn,
+              styles.cityPickerBtn,
+              pressed && styles.locationBtnPressed,
+              busy !== null && styles.rowDisabled,
+            ]}
+            onPress={() => setCityPickerVisible(true)}
+            disabled={busy !== null}
+            accessibilityRole="button"
+            accessibilityLabel={`选择城市，当前 ${cityButtonText}`}
+          >
+            <Text style={styles.locationBtnText}>{cityButtonText}</Text>
+          </Pressable>
+          <Text style={styles.cityHint}>
+            用于计算卡片上的日出日落弧线，不影响其他内容；没设置过就按上海（默认）。定位只在点按时读取一次，不上传，城市名由内置数据离线匹配。
+          </Text>
         </View>
 
         <Text style={styles.groupTitle}>支持项目</Text>
@@ -240,14 +373,14 @@ export default function SettingsScreen() {
           <Text style={styles.backupHint}>
             导出备份会弹出系统分享，请在分享面板里选择保存位置（例如「文件」），导出的文件才能随时导入恢复。
           </Text>
-          {busy !== null && (
+          {(busy === 'export' || busy === 'import') && (
             <Text style={styles.busyHint}>
               {busy === 'export'
                 ? '正在打包卡片与照片，请稍候…'
                 : '正在读取备份并合并到本机，请稍候…'}
             </Text>
           )}
-          {!busy && (
+          {busy !== 'export' && busy !== 'import' && (
             <Text style={styles.backupHint}>
               恢复是合并：已存在的卡片会被跳过，不会被覆盖。
             </Text>
@@ -318,6 +451,50 @@ export default function SettingsScreen() {
         </Text>
       </ScrollView>
       <TabBar activeKey="settings" />
+
+      {/* 城市选择弹层：31 个城市收进这里，点开才铺开，选完自动关 */}
+      <Modal
+        visible={cityPickerVisible}
+        transparent
+        animationType="fade"
+        statusBarTranslucent
+        onRequestClose={() => setCityPickerVisible(false)}
+      >
+        <View style={styles.pickerRoot}>
+          <Pressable
+            style={styles.pickerMask}
+            onPress={() => setCityPickerVisible(false)}
+            accessibilityLabel="关闭城市选择"
+          />
+          <View style={styles.pickerCard}>
+            <Text style={styles.pickerTitle}>选择城市</Text>
+            <ScrollView style={styles.pickerList}>
+              <View style={[styles.cityWrap, styles.pickerCityWrap]}>
+                {CITIES.map((item) => {
+                  const active = locationMode !== 'gps' && item.id === cityId
+                  return (
+                    <Pressable
+                      key={item.id}
+                      style={[styles.cityChip, active && styles.cityChipActive]}
+                      onPress={() => {
+                        onSelectCity(item.id)
+                        setCityPickerVisible(false)
+                      }}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: active }}
+                      accessibilityLabel={`城市 ${item.name}`}
+                    >
+                      <Text style={[styles.cityChipText, active && styles.cityChipTextActive]}>
+                        {item.name}
+                      </Text>
+                    </Pressable>
+                  )
+                })}
+              </View>
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
 
       {/* 清空全部数据：二次确认，危险样式 */}
       <Dialog
@@ -434,6 +611,12 @@ const styles = StyleSheet.create({
     fontSize: fontSize.md,
     color: colors.muted,
   },
+  /** 「当前」行右侧的值可能是经纬度：允许收缩换行，别把左侧「当前」挤出去 */
+  currentValue: {
+    flexShrink: 1,
+    marginLeft: spacing.sm,
+    textAlign: 'right',
+  },
   dangerBtn: {
     height: 48,
     alignItems: 'center',
@@ -452,12 +635,39 @@ const styles = StyleSheet.create({
     fontSize: fontSize.lg,
     fontWeight: '600',
   },
+  /** 「使用当前位置」按钮：描边次要按钮，和详情页的次要按钮同一套观感 */
+  locationBtn: {
+    height: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: colors.ink,
+    borderRadius: radius.md,
+    marginTop: spacing.md,
+  },
+  locationBtnPressed: {
+    backgroundColor: colors.canvas,
+  },
+  locationBtnText: {
+    color: colors.ink,
+    fontSize: fontSize.lg,
+    fontWeight: '600',
+  },
+  /** 「选择城市」按钮和上面的定位按钮之间留一点缝 */
+  cityPickerBtn: {
+    marginTop: spacing.sm,
+  },
   /** 城市胶囊的容器。31 个城市自动换行，和 ChipRow 同一套观感但间距更紧 */
   cityWrap: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     paddingTop: spacing.md,
     paddingBottom: spacing.sm,
+  },
+  /** 弹层里的胶囊容器：外层卡片已经给了内边距，这里不再叠 padding */
+  pickerCityWrap: {
+    paddingTop: 0,
+    paddingBottom: 0,
   },
   cityChip: {
     paddingHorizontal: spacing.md,
@@ -485,6 +695,39 @@ const styles = StyleSheet.create({
     color: colors.muted,
     lineHeight: 18,
     paddingBottom: spacing.md,
+  },
+  /** 城市选择弹层：遮罩 + 居中卡片，卡片高度封顶，超长列表滚动 */
+  pickerRoot: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: spacing.xl,
+  },
+  pickerMask: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: colors.overlay,
+  },
+  pickerCard: {
+    width: '100%',
+    maxWidth: 360,
+    maxHeight: '70%',
+    backgroundColor: colors.surface,
+    borderRadius: radius.lg,
+    padding: spacing.lg,
+    ...shadow.raised,
+  },
+  pickerTitle: {
+    fontSize: fontSize.lg,
+    fontWeight: '700',
+    color: colors.ink,
+    marginBottom: spacing.sm,
+  },
+  pickerList: {
+    flexGrow: 0,
   },
   /** 支持项目分组下的说明文案 */
   supportHint: {

@@ -2,7 +2,7 @@
   "expo": {
     "name": "Shadow Cast",
     "slug": "shadow-cast",
-    "version": "1.2.2",
+    "version": "1.2.3",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
@@ -13,7 +13,7 @@
     },
     "android": {
       "package": "com.shadowcast.app",
-      "versionCode": 4,
+      "versionCode": 5,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundImage": "./assets/adaptive-icon-background.png"
@@ -43,6 +43,12 @@
         "expo-media-library",
         {
           "saveToPhotoAlbum": "允许 Shadow Cast 将导出的影子卡片 PNG 保存到系统相册。"
+        }
+      ],
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "用于计算卡片上的日出日落时间，仅在你点按时读取一次，不上传。"
         }
       ]
     ]
