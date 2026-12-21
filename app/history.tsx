@@ -160,6 +160,12 @@ export default function HistoryScreen() {
 
   const sections = useMemo(() => groupByMonth(cards, missingPhotoIds), [cards, missingPhotoIds])
 
+  // 入口卡片上的年份：列表已按 date 倒序，第一张就是最新年份；空列表时退回当前年
+  const latestYear = useMemo(
+    () => (cards.length > 0 ? Number(cards[0].date.slice(0, 4)) : new Date().getFullYear()),
+    [cards]
+  )
+
   const keyExtractor = useCallback((item: HistoryItem) => item.card.id, [])
   const renderSectionHeader = useCallback(
     ({ section }: { section: CardSection }) => (
@@ -180,6 +186,26 @@ export default function HistoryScreen() {
 
   return (
     <View style={styles.container}>
+      {/* 年度影子书入口：统计这一年卡片资产，只读视图，从历史页一按就到 */}
+      <PressableScale
+        style={styles.annualEntry}
+        activeScale={0.98}
+        accessibilityLabel="查看年度影子书"
+        onPress={() => router.push('/annual')}
+      >
+        <View style={styles.annualEntryLeft}>
+          <MaterialCommunityIcons name="calendar-star-outline" size={20} color={colors.ink} />
+          <View style={styles.annualEntryTexts}>
+            <Text style={styles.annualEntryTitle}>年度影子书</Text>
+            <Text style={styles.annualEntryHint}>
+              {cards.length === 0
+                ? '把一年的卡片变成一份年度报告'
+                : `${latestYear} 年 · ${cards.length} 张卡片的年度报告`}
+            </Text>
+          </View>
+        </View>
+        <MaterialCommunityIcons name="chevron-right" size={20} color={colors.muted} />
+      </PressableScale>
       <SectionList
         sections={sections}
         keyExtractor={keyExtractor}
@@ -381,6 +407,34 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingLeft: spacing.sm,
     paddingRight: spacing.xs,
+  },
+  /** 年度影子书入口：历史页顶部的统计入口卡片 */
+  annualEntry: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: colors.surface,
+    borderRadius: radius.md,
+    padding: spacing.md,
+    marginBottom: spacing.md,
+    ...shadow.card,
+  },
+  annualEntryLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  annualEntryTexts: {
+    marginLeft: spacing.sm,
+  },
+  annualEntryTitle: {
+    fontSize: fontSize.md,
+    fontWeight: '700',
+    color: colors.ink,
+  },
+  annualEntryHint: {
+    fontSize: fontSize.xs,
+    color: colors.muted,
+    marginTop: 2,
   },
   empty: {
     alignItems: 'center',

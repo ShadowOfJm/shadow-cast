@@ -31,6 +31,8 @@ export default function RootLayoutNav() {
         <Stack.Screen name="index" />
         <Stack.Screen name="history" />
         <Stack.Screen name="settings" />
+        {/* 年度影子书：从历史页进入的只读统计页，原生返回键回历史页 */}
+        <Stack.Screen name="annual" options={{ headerShown: true, title: '年度影子书' }} />
         <Stack.Screen name="card/[id]" options={{ headerShown: true, title: '卡片详情' }} />
         {/* 编辑页用原生返回键回详情页，标题栏要显示 */}
         <Stack.Screen name="edit/[id]" options={{ headerShown: true, title: '编辑卡片' }} />
