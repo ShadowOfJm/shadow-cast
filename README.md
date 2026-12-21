@@ -193,7 +193,7 @@ src/
     SectionTitle.tsx      小节标题
     PressableScale.tsx    按下缩放反馈
     TabBar.tsx            底部 Tab 栏
-assets/                   图标与启动图；donate/ 下是 README 用的收款码
+assets/                   图标与启动图
 vitest.config.mts         测试配置（node 环境，只收 src/**/*.test.ts）
 scripts/
   build-apk.sh            命令行打 release APK（Linux / macOS / Git Bash）
@@ -255,21 +255,6 @@ Android 拒绝安装 versionCode 不比旧包大的 APK（`INSTALL_FAILED_VERSIO
 Shadow Cast 是开源软件（MIT），**免费、无广告、无内购**，也没有任何后端和付费墙。如果你用着顺手，一杯水就是最大的支持：
 
 - **[爱发电 · shadowcast](https://afdian.com/a/shadowcast)** — 请我喝杯水 / 请我吃顿饭
-
-也可以直接扫码：
-
-<table>
-  <tr>
-    <td align="center">
-      <img src="assets/donate/wechat.png" width="240" alt="微信收款码" /><br />
-      <sub>微信</sub>
-    </td>
-    <td align="center">
-      <img src="assets/donate/alipay.jpg" width="240" alt="支付宝收款码" /><br />
-      <sub>支付宝</sub>
-    </td>
-  </tr>
-</table>
 
 赞助完全自愿，不影响任何功能使用；赞助的收入用于维护这个项目和开发新模板。
 
