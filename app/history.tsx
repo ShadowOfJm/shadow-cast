@@ -12,6 +12,7 @@ import { formatWeather } from '../src/lib/weather'
 import { deleteCardConfirmText } from '../src/lib/feedback'
 import { Dialog } from '../src/components/Dialog'
 import { TabBar } from '../src/components/TabBar'
+import { TopSafeArea } from '../src/components/TopSafeArea'
 import { PressableScale } from '../src/components/PressableScale'
 import { useTabBarPadding } from '../src/hooks/useTabBarPadding'
 import { colors, fontSize, radius, shadow, spacing } from '../src/theme'
@@ -185,7 +186,7 @@ export default function HistoryScreen() {
   )
 
   return (
-    <View style={styles.container}>
+    <TopSafeArea style={styles.container}>
       {/* 年度影子书入口：统计这一年卡片资产，只读视图，从历史页一按就到 */}
       <PressableScale
         style={styles.annualEntry}
@@ -252,7 +253,7 @@ export default function HistoryScreen() {
         ]}
         onRequestClose={() => setDeleteTarget(null)}
       />
-    </View>
+    </TopSafeArea>
   )
 }
 

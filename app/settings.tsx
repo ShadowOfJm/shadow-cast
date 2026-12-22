@@ -25,6 +25,7 @@ import { formatGpsLocation } from '../src/lib/nearbyCity'
 import { Dialog } from '../src/components/Dialog'
 import { showToast } from '../src/components/Toast'
 import { TabBar } from '../src/components/TabBar'
+import { TopSafeArea } from '../src/components/TopSafeArea'
 import { useTabBarPadding } from '../src/hooks/useTabBarPadding'
 import { colors, fontSize, radius, shadow, spacing } from '../src/theme'
 
@@ -256,7 +257,7 @@ export default function SettingsScreen() {
   const cityButtonText = locationMode !== 'gps' && city ? `${city.name} ›` : '选择城市 ›'
 
   return (
-    <View style={styles.container}>
+    <TopSafeArea style={styles.container}>
       <ScrollView contentContainerStyle={[styles.content, { paddingBottom: bottomPadding }]}>
         <View style={styles.header}>
           <Text style={styles.title}>设置</Text>
@@ -545,7 +546,7 @@ export default function SettingsScreen() {
         actions={[{ label: '知道了' }]}
         onRequestClose={() => setBackupError(null)}
       />
-    </View>
+    </TopSafeArea>
   )
 }
 

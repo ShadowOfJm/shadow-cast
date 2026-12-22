@@ -1,5 +1,5 @@
 import { useCallback } from 'react'
-import { StyleSheet, View } from 'react-native'
+import { StyleSheet } from 'react-native'
 import { router } from 'expo-router'
 import { saveCard } from '../src/database'
 import { removePhotoIfUnreferenced } from '../src/cardService'
@@ -11,6 +11,7 @@ import { CardForm } from '../src/components/CardForm'
 import { Dialog } from '../src/components/Dialog'
 import { showToast } from '../src/components/Toast'
 import { TabBar } from '../src/components/TabBar'
+import { TopSafeArea } from '../src/components/TopSafeArea'
 import { colors } from '../src/theme'
 
 /**
@@ -48,7 +49,7 @@ export default function IndexScreen() {
   }, [])
 
   return (
-    <View style={styles.container}>
+    <TopSafeArea style={styles.container}>
       <CardForm
         initialValues={formInitialValues}
         onSubmit={onSubmit}
@@ -60,7 +61,7 @@ export default function IndexScreen() {
       />
       <TabBar activeKey="index" />
       <Dialog {...importErrorDialog} />
-    </View>
+    </TopSafeArea>
   )
 }
 
