@@ -1,8 +1,9 @@
-import { memo } from 'react'
+import { memo, useMemo } from 'react'
 import { Pressable, StyleSheet, Text, View } from 'react-native'
 import { TEMPLATES } from '../templates'
 import type { TemplateName } from '../types'
-import { colors, radius, spacing } from '../theme'
+import { radius, spacing, useTheme } from '../theme'
+import type { ThemeColors } from '../theme'
 import { SectionTitle } from './SectionTitle'
 
 export interface TemplatePickerProps {
@@ -12,6 +13,8 @@ export interface TemplatePickerProps {
 
 /** 模板三选一。选项来自 templates.ts，这里不重复维护文案。 */
 export const TemplatePicker = memo(function TemplatePicker({ value, onChange }: TemplatePickerProps) {
+  const { colors } = useTheme()
+  const styles = useMemo(() => makeStyles(colors), [colors])
   return (
     <>
       <SectionTitle>模板</SectionTitle>
@@ -29,7 +32,8 @@ export const TemplatePicker = memo(function TemplatePicker({ value, onChange }: 
   )
 })
 
-const styles = StyleSheet.create({
+function makeStyles(colors: ThemeColors) {
+  return StyleSheet.create({
   row: {
     flexDirection: 'row',
     marginTop: spacing.sm,
@@ -54,4 +58,5 @@ const styles = StyleSheet.create({
   textActive: {
     color: colors.onInk,
   },
-})
+  })
+}

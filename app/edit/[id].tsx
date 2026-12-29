@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { StyleSheet, Text, useWindowDimensions, View } from 'react-native'
 import { router, useLocalSearchParams } from 'expo-router'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
@@ -9,7 +9,8 @@ import { useCardForm } from '../../src/hooks/useCardForm'
 import { CardForm } from '../../src/components/CardForm'
 import type { CardFormValues } from '../../src/components/CardForm'
 import { Dialog } from '../../src/components/Dialog'
-import { colors, fontSize, spacing } from '../../src/theme'
+import { fontSize, spacing, useTheme } from '../../src/theme'
+import type { ThemeColors } from '../../src/theme'
 
 /**
  * 编辑已保存的卡片。
@@ -20,6 +21,8 @@ import { colors, fontSize, spacing } from '../../src/theme'
  */
 export default function EditCardScreen() {
   const { id } = useLocalSearchParams<{ id: string }>()
+  const { colors } = useTheme()
+  const styles = useMemo(() => makeStyles(colors), [colors])
   const [card, setCard] = useState<Card | null>(null)
   const [loading, setLoading] = useState(true)
   // 编辑页没有底部标签栏，只需要给系统手势条留出空白
@@ -114,7 +117,8 @@ export default function EditCardScreen() {
   )
 }
 
-const styles = StyleSheet.create({
+function makeStyles(colors: ThemeColors) {
+  return StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.surface },
   center: {
     flex: 1,
@@ -125,4 +129,5 @@ const styles = StyleSheet.create({
     color: colors.muted,
     fontSize: fontSize.md,
   },
-})
+  })
+}

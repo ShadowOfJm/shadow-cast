@@ -1,10 +1,12 @@
+import { useMemo } from 'react'
 import type { ComponentProps, JSX } from 'react'
 import { MaterialCommunityIcons } from '@expo/vector-icons'
 import { router } from 'expo-router'
 import { StyleSheet, Text, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { PressableScale } from './PressableScale'
-import { TAB_BAR_HEIGHT, colors, fontSize } from '../theme'
+import { TAB_BAR_HEIGHT, fontSize, useTheme } from '../theme'
+import type { ThemeColors } from '../theme'
 
 export type TabKey = 'index' | 'history' | 'settings'
 
@@ -26,6 +28,8 @@ const TABS: TabDef[] = [
 
 export function TabBar({ activeKey }: { activeKey: TabKey }): JSX.Element {
   const insets = useSafeAreaInsets()
+  const { colors } = useTheme()
+  const styles = useMemo(() => makeStyles(colors), [colors])
 
   return (
     <View
@@ -63,7 +67,8 @@ export function TabBar({ activeKey }: { activeKey: TabKey }): JSX.Element {
   )
 }
 
-const styles = StyleSheet.create({
+function makeStyles(colors: ThemeColors) {
+  return StyleSheet.create({
   tabBar: {
     position: 'absolute',
     bottom: 0,
@@ -102,4 +107,5 @@ const styles = StyleSheet.create({
     color: colors.ink,
     fontWeight: '600',
   },
-})
+  })
+}

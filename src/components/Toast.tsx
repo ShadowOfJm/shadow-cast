@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { JSX } from 'react'
 import { Animated, StyleSheet, Text, View } from 'react-native'
 import { TOAST_DURATION_MS } from '../lib/feedback'
 import type { ToastKind } from '../lib/feedback'
-import { colors, fontSize, radius, spacing } from '../theme'
+import { fontSize, radius, spacing, useTheme } from '../theme'
+import type { ThemeColors } from '../theme'
 
 /**
  * Toast 种类在这里 re-export 一份：
@@ -74,6 +75,8 @@ export function showToast(message: string, kind: ToastKind = 'success'): void {
  * 它订阅模块级单例，把状态画成底部的一条浮层。
  */
 export function ToastHost(): JSX.Element {
+  const { colors } = useTheme()
+  const styles = useMemo(() => makeStyles(colors), [colors])
   // state：模块级单例推过来的「当前这一条」（null 表示没有）
   const [state, setState] = useState<ToastState | null>(current)
   // shown：真正画出来的那一条。
@@ -142,7 +145,8 @@ export function ToastHost(): JSX.Element {
   )
 }
 
-const styles = StyleSheet.create({
+function makeStyles(colors: ThemeColors) {
+  return StyleSheet.create({
   host: {
     position: 'absolute',
     left: 0,
@@ -170,4 +174,5 @@ const styles = StyleSheet.create({
     fontSize: fontSize.md,
     fontWeight: '600',
   },
-})
+  })
+}

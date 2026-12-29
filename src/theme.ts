@@ -1,31 +1,38 @@
 /**
- * 全局设计 token。
+ * 全局设计 token 与主题上下文。
  * 所有界面颜色、间距、圆角、字号从这里取，不要在组件里写字面色值。
+ * 颜色与投影按「用户偏好 + 系统配色」经 ThemeProvider / useTheme() 动态提供，
+ * 不保留可变的全局 colors 入口（避免漏改或隐式 mutate）。
  * 模板专属配色（白/暗/拍立得）属于内容的一部分，仍留在 templates.ts。
  */
+import { createContext, createElement, useCallback, useContext, useMemo, useState } from 'react'
+import type { ReactNode } from 'react'
+import { useColorScheme } from 'react-native'
+import { getSetting, setSetting } from './database'
+import { THEME_MODE_KEY } from './lib/settingKeys'
+import {
+  darkColors,
+  darkShadow,
+  getThemeColors,
+  getThemeShadow,
+  lightColors,
+  lightShadow,
+  parseThemePreference,
+  resolveThemeMode,
+} from './lib/theme'
+import type { ThemeColors, ThemeMode, ThemePreference, ThemeShadows } from './lib/theme'
 
-export const colors = {
-  /** 主文字、深色按钮底色 */
-  ink: '#14141f',
-  /** 正文，比 ink 浅一档 */
-  body: '#3c3c4a',
-  /** 次要文字、占位符、未选中图标 */
-  muted: '#9a9aa8',
-  /** 卡片、导航栏底色 */
-  surface: '#ffffff',
-  /** 页面底色，用于和白色卡片拉开层次 */
-  canvas: '#f7f7f9',
-  /** 分隔线、输入框边框 */
-  border: '#e5e5ea',
-  /** 危险操作（删除、清空） */
-  danger: '#e5484d',
-  /** 危险操作的浅色底，用于禁用态或背景 */
-  dangerSoft: '#fdecec',
-  /** 深色按钮上的文字 */
-  onInk: '#ffffff',
-  /** 弹窗遮罩。半透明深色，盖住底层页面又不至于全黑 */
-  overlay: 'rgba(20,20,31,0.45)',
-} as const;
+export {
+  darkColors,
+  darkShadow,
+  getThemeColors,
+  getThemeShadow,
+  lightColors,
+  lightShadow,
+  parseThemePreference,
+  resolveThemeMode,
+};
+export type { ThemeColors, ThemeMode, ThemePreference, ThemeShadows };
 
 /** 4 的倍数，保持垂直节奏一致 */
 export const spacing = {
@@ -68,22 +75,70 @@ export const lineHeight = {
 export const TAB_BAR_HEIGHT = 58;
 
 /**
- * 卡片投影。iOS 用 shadow*，Android 用 elevation，
- * 两者写在一起，RN 会各自忽略不认识的字段。
+ * 主题上下文。偏好持久化在 settings 表的 `THEME_MODE_KEY`，
+ * 未设置 / 脏值一律按 'system' 处理；'system' 时跟随 useColorScheme()。
  */
-export const shadow = {
-  card: {
-    shadowColor: '#14141f',
-    shadowOpacity: 0.06,
-    shadowRadius: 8,
-    shadowOffset: { width: 0, height: 2 },
-    elevation: 2,
-  },
-  raised: {
-    shadowColor: '#14141f',
-    shadowOpacity: 0.1,
-    shadowRadius: 12,
-    shadowOffset: { width: 0, height: 4 },
-    elevation: 4,
-  },
-} as const;
+export interface ThemeContextValue {
+  /** 当前生效模式（浅色 / 深色） */
+  mode: ThemeMode
+  /** 用户偏好（跟随系统 / 浅色 / 深色） */
+  preference: ThemePreference
+  /** 系统当前配色，供设置页标注「当前系统：浅色 / 深色」 */
+  systemScheme: ThemeMode
+  colors: ThemeColors
+  shadow: ThemeShadows
+  /** 先落库再更新上下文；写库失败会抛错，界面不会显示假状态 */
+  setPreference: (next: ThemePreference) => void
+  /** 从 settings 表重读偏好（备份恢复后同步界面） */
+  refreshPreference: () => void
+}
+
+const ThemeContext = createContext<ThemeContextValue | null>(null)
+
+export function ThemeProvider({ children }: { children: ReactNode }) {
+  // 惰性初始化只读一次库：settings 表是 key-value 表，加键无需迁移。
+  // getSetting 内部会按需打开并迁移数据库，因此与 _layout 的 initDb() 顺序无关。
+  const [preference, setPreferenceState] = useState<ThemePreference>(() =>
+    parseThemePreference(getSetting(THEME_MODE_KEY))
+  )
+  const rawScheme = useColorScheme()
+  const systemScheme: ThemeMode = rawScheme === 'dark' ? 'dark' : 'light'
+  const mode = resolveThemeMode(preference, rawScheme)
+  const colors = getThemeColors(mode)
+  const shadow = getThemeShadow(mode)
+
+  const setPreference = useCallback((next: ThemePreference) => {
+    // 先写库再改 state：写失败时抛给调用方提示，界面保持库里的真实值。
+    setSetting(THEME_MODE_KEY, next)
+    setPreferenceState(next)
+  }, [])
+
+  const refreshPreference = useCallback(() => {
+    setPreferenceState(parseThemePreference(getSetting(THEME_MODE_KEY)))
+  }, [])
+
+  const value = useMemo<ThemeContextValue>(
+    () => ({
+      mode,
+      preference,
+      systemScheme,
+      colors,
+      shadow,
+      setPreference,
+      refreshPreference,
+    }),
+    [mode, preference, systemScheme, colors, shadow, setPreference, refreshPreference]
+  )
+
+  // 用 createElement 而不是 JSX：本文件保持 .ts 扩展名，所有既有 import 路径不动。
+  return createElement(ThemeContext.Provider, { value }, children)
+}
+
+/** 取当前生效主题。必须在 ThemeProvider 内使用，避免任何组件退化到静态配色。 */
+export function useTheme(): ThemeContextValue {
+  const value = useContext(ThemeContext)
+  if (!value) {
+    throw new Error('useTheme 必须在 ThemeProvider 内使用')
+  }
+  return value
+}

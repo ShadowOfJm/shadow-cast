@@ -2,7 +2,8 @@ import { memo, useMemo } from 'react'
 import { Pressable, StyleSheet, Text, View } from 'react-native'
 import { MaterialCommunityIcons } from '@expo/vector-icons'
 import { buildMonthGrid, toLocalDateString } from '../lib/date'
-import { colors, fontSize, radius, spacing } from '../theme'
+import { fontSize, radius, spacing, useTheme } from '../theme'
+import type { ThemeColors } from '../theme'
 import { SectionTitle } from './SectionTitle'
 
 const WEEK_HEADERS = ['一', '二', '三', '四', '五', '六', '日']
@@ -26,6 +27,8 @@ export const Calendar = memo(function Calendar({
   onSelectDate,
   onChangeMonth,
 }: CalendarProps) {
+  const { colors } = useTheme()
+  const styles = useMemo(() => makeStyles(colors), [colors])
   // 网格只随月份变，选中日期/其他表单输入不触发重算
   const { year, month: monthIndex, rows } = useMemo(() => buildMonthGrid(month), [month])
   // 今天只算一次：原来每格都 new Date + sameDay 比一遍，一屏 42 格重复 42 次。
@@ -93,7 +96,8 @@ export const Calendar = memo(function Calendar({
   )
 })
 
-const styles = StyleSheet.create({
+function makeStyles(colors: ThemeColors) {
+  return StyleSheet.create({
   header: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -144,4 +148,5 @@ const styles = StyleSheet.create({
   dayTextSelected: {
     color: colors.onInk,
   },
-})
+  })
+}

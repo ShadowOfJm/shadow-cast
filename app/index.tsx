@@ -1,4 +1,4 @@
-import { useCallback } from 'react'
+import { useCallback, useMemo } from 'react'
 import { StyleSheet } from 'react-native'
 import { router } from 'expo-router'
 import { saveCard } from '../src/database'
@@ -12,7 +12,8 @@ import { Dialog } from '../src/components/Dialog'
 import { showToast } from '../src/components/Toast'
 import { TabBar } from '../src/components/TabBar'
 import { TopSafeArea } from '../src/components/TopSafeArea'
-import { colors } from '../src/theme'
+import { useTheme } from '../src/theme'
+import type { ThemeColors } from '../src/theme'
 
 /**
  * 新建卡片页的编排层：只组织保存流程，表单本身在 src/components/CardForm.tsx
@@ -20,6 +21,8 @@ import { colors } from '../src/theme'
  */
 export default function IndexScreen() {
   const bottomPadding = useTabBarPadding()
+  const { colors } = useTheme()
+  const styles = useMemo(() => makeStyles(colors), [colors])
   // 宽度、初始值、选图导入、导入失败提示都由两页共用的 hook 给出
   const { cardWidth, initialValues, onAddPhotos, importErrorDialog } = useCardForm()
   // 新建页一定有初始值（hook 在不传 card 时给空表单）
@@ -65,6 +68,8 @@ export default function IndexScreen() {
   )
 }
 
-const styles = StyleSheet.create({
+function makeStyles(colors: ThemeColors) {
+  return StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.surface },
-})
+  })
+}

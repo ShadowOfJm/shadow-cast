@@ -1,6 +1,8 @@
+import { useMemo } from 'react'
 import type { JSX } from 'react'
 import { StyleSheet, Text, View } from 'react-native'
-import { colors, fontSize, spacing } from '../theme'
+import { fontSize, spacing, useTheme } from '../theme'
+import type { ThemeColors } from '../theme'
 
 export interface FieldErrorProps {
   /** 错误文案。空 / undefined / null 时不渲染任何东西 */
@@ -18,6 +20,8 @@ export interface FieldErrorProps {
  * 这样它放进表单里不会凭空撑出间距。
  */
 export function FieldError({ message }: FieldErrorProps): JSX.Element | null {
+  const { colors } = useTheme()
+  const styles = useMemo(() => makeStyles(colors), [colors])
   if (!message) return null
   return (
     <View style={styles.wrap}>
@@ -26,7 +30,8 @@ export function FieldError({ message }: FieldErrorProps): JSX.Element | null {
   )
 }
 
-const styles = StyleSheet.create({
+function makeStyles(colors: ThemeColors) {
+  return StyleSheet.create({
   wrap: {
     marginTop: spacing.xs,
   },
@@ -34,4 +39,5 @@ const styles = StyleSheet.create({
     color: colors.danger,
     fontSize: fontSize.sm,
   },
-})
+  })
+}

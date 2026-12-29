@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
 import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
 import { toLocalDateString } from '../lib/date'
@@ -6,7 +6,8 @@ import { validateCardForm } from '../lib/feedback'
 import type { CardFormErrors } from '../lib/feedback'
 import { WEATHERS } from '../lib/weather'
 import type { TemplateName } from '../types'
-import { colors, fontSize, radius, spacing } from '../theme'
+import { fontSize, radius, spacing, useTheme } from '../theme'
+import type { ThemeColors } from '../theme'
 import { useSunTimes } from '../hooks/useSunTimes'
 import { Calendar } from './Calendar'
 import { CardView } from './CardView'
@@ -70,6 +71,8 @@ export interface CardFormProps {
 export function CardForm(props: CardFormProps) {
   const { initialValues, onSubmit, submitLabel, previewWidth, onAddPhotos, onRemovePhoto, bottomPadding, footer } =
     props
+  const { colors } = useTheme()
+  const styles = useMemo(() => makeStyles(colors), [colors])
   const [date, setDate] = useState<string>(initialValues.date)
   const [photos, setPhotos] = useState<string[]>(initialValues.photos)
   const [weather, setWeather] = useState<string>(initialValues.weather)
@@ -208,7 +211,8 @@ export function CardForm(props: CardFormProps) {
   )
 }
 
-const styles = StyleSheet.create({
+function makeStyles(colors: ThemeColors) {
+  return StyleSheet.create({
   content: { padding: spacing.lg },
   input: {
     borderWidth: 1,
@@ -231,4 +235,5 @@ const styles = StyleSheet.create({
     marginTop: spacing.xl,
   },
   saveText: { color: colors.onInk, fontSize: fontSize.lg, fontWeight: '600' },
-})
+  })
+}

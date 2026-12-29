@@ -38,6 +38,7 @@ import {
   LATITUDE_KEY,
   LOCATION_MODE_KEY,
   LONGITUDE_KEY,
+  THEME_MODE_KEY,
 } from './lib/settingKeys';
 import {
   ensureThumbnailForRestoredPhoto,
@@ -191,9 +192,15 @@ export async function exportBackup(): Promise<{
     ),
     createdAt: card.createdAt,
   }));
-  // 设置（城市或定位坐标）：v1 备份丢掉它，恢复后日光弧线就没了。
+  // 设置（城市 / 定位坐标 / 外观）：v1 备份丢掉它，恢复后日光弧线和主题偏好就没了。
   const allSettings: Record<string, string> = {};
-  for (const key of [CITY_SETTING_KEY, LOCATION_MODE_KEY, LATITUDE_KEY, LONGITUDE_KEY]) {
+  for (const key of [
+    CITY_SETTING_KEY,
+    LOCATION_MODE_KEY,
+    LATITUDE_KEY,
+    LONGITUDE_KEY,
+    THEME_MODE_KEY,
+  ]) {
     const value = getSetting(key);
     if (value !== null) {
       allSettings[key] = value;
@@ -345,7 +352,7 @@ async function importBackupLocked(): Promise<ImportBackupResult> {
   }
   const { manifest, photos } = decoded;
 
-  // v2 备份带 settings：恢复所有设置（城市或定位坐标）。
+  // v2 备份带 settings：恢复所有设置（城市 / 定位坐标 / 外观）。
   // 老备份缺新键时按默认 city 模式走；v1 没有 settings 字段则保留本机设置。
   if (manifest.settings) {
     // 老 v2 备份只有 city，没有 locationMode：显式写回 'city'，
@@ -354,7 +361,13 @@ async function importBackupLocked(): Promise<ImportBackupResult> {
       manifest.settings[LOCATION_MODE_KEY] === undefined
         ? { ...manifest.settings, [LOCATION_MODE_KEY]: 'city' }
         : manifest.settings;
-    for (const [key, value] of Object.entries(settings)) {
+    // 同理，老 v2 备份没有 themeMode：显式写回 'system'，
+    // 避免本机残留的锁定外观盖过「默认跟随系统」。
+    const withTheme =
+      settings[THEME_MODE_KEY] === undefined
+        ? { ...settings, [THEME_MODE_KEY]: 'system' }
+        : settings;
+    for (const [key, value] of Object.entries(withTheme)) {
       try {
         setSetting(key, value);
       } catch {

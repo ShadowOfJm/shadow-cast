@@ -1,6 +1,7 @@
-import { memo } from 'react'
+import { memo, useMemo } from 'react'
 import { Pressable, StyleSheet, Text, View } from 'react-native'
-import { colors, fontSize, radius, spacing } from '../theme'
+import { fontSize, radius, spacing, useTheme } from '../theme'
+import type { ThemeColors } from '../theme'
 
 export interface ChipRowProps {
   options: string[]
@@ -14,6 +15,8 @@ export interface ChipRowProps {
  * 标题由调用方渲染（这个组件不知道自己是天气还是心情）。
  */
 export const ChipRow = memo(function ChipRow({ options, value, onChange }: ChipRowProps) {
+  const { colors } = useTheme()
+  const styles = useMemo(() => makeStyles(colors), [colors])
   return (
     <View style={styles.row}>
       {options.map((option) => {
@@ -28,7 +31,8 @@ export const ChipRow = memo(function ChipRow({ options, value, onChange }: ChipR
   )
 })
 
-const styles = StyleSheet.create({
+function makeStyles(colors: ThemeColors) {
+  return StyleSheet.create({
   row: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -54,4 +58,5 @@ const styles = StyleSheet.create({
   chipTextActive: {
     color: colors.onInk,
   },
-})
+  })
+}

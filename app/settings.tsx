@@ -1,6 +1,6 @@
 import { Linking, Modal, Platform, Pressable, ScrollView, Text, View } from 'react-native'
 import { StyleSheet } from 'react-native'
-import { useCallback, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import Constants from 'expo-constants'
 // 用 next 接口：旧接口 getCurrentPositionAsync 在国内无 GMS 机型上走 Google
 // 融合定位，拿不到坐标就抛 CurrentLocationIsUnavailableException。next 接口
@@ -27,7 +27,8 @@ import { showToast } from '../src/components/Toast'
 import { TabBar } from '../src/components/TabBar'
 import { TopSafeArea } from '../src/components/TopSafeArea'
 import { useTabBarPadding } from '../src/hooks/useTabBarPadding'
-import { colors, fontSize, radius, shadow, spacing } from '../src/theme'
+import { fontSize, radius, spacing, useTheme } from '../src/theme'
+import type { ThemeColors, ThemePreference, ThemeShadows } from '../src/theme'
 
 /**
  * 支持项目的落地页。爱发电主页是我（作者）的个人赞助页，
@@ -35,11 +36,20 @@ import { colors, fontSize, radius, shadow, spacing } from '../src/theme'
  */
 const SUPPORT_URL = 'https://afdian.com/a/shadowcast'
 
+/** 外观三档：标签与 settings 表里的取值一一对应 */
+const THEME_OPTIONS: ReadonlyArray<{ label: string; value: ThemePreference }> = [
+  { label: '跟随系统', value: 'system' },
+  { label: '浅色', value: 'light' },
+  { label: '深色', value: 'dark' },
+]
+
 export default function SettingsScreen() {
   // 不写死兜底版本号：写死的话，每次 bump 都会在设置页留下一个假版本，
   // 用户报问题时说不清到底装的哪一版。取不到就如实显示「未知」。
   const version = Constants.expoConfig?.version ?? '未知'
   const bottomPadding = useTabBarPadding()
+  const { colors, shadow, preference, systemScheme, setPreference, refreshPreference } = useTheme()
+  const styles = useMemo(() => makeStyles(colors, shadow), [colors, shadow])
   // 位置相关设置（手选城市 / 来源模式 / 经纬度）用 state 而不是每次渲染都读库：
   // 设置页会重渲染（改状态、弹窗），每渲染一次就同步查一次 SQLite 没必要。
   // 初始值用惰性初始化读一次；每次操作成功后再同步更新 state。
@@ -83,7 +93,23 @@ export default function SettingsScreen() {
     useCallback(() => {
       refreshHealth()
       refreshLocation()
-    }, [refreshHealth, refreshLocation])
+      // 备份恢复会直接写 settings 表，回到本页时把主题偏好同步回来
+      refreshPreference()
+    }, [refreshHealth, refreshLocation, refreshPreference])
+  )
+
+  const onSelectTheme = useCallback(
+    (next: ThemePreference) => {
+      if (next === preference) return
+      try {
+        // setPreference 先落库再更新 Context；写失败时界面维持库里的真实值
+        setPreference(next)
+      } catch (e) {
+        const reason = e instanceof Error ? e.message : String(e)
+        showToast(`外观设置失败：${reason}`, 'error')
+      }
+    },
+    [preference, setPreference]
   )
 
   const onSelectCity = useCallback((next: string) => {
@@ -215,11 +241,12 @@ export default function SettingsScreen() {
       setBackupError({ title: '从备份恢复', message })
     } finally {
       setBusy(null)
-      // 恢复备份可能改写了位置设置，结束后重读一次让界面和库里一致
+      // 恢复备份可能改写了位置 / 外观设置，结束后重读一次让界面和库里一致
       refreshLocation()
+      refreshPreference()
       refreshHealth()
     }
-  }, [busy, refreshHealth, refreshLocation])
+  }, [busy, refreshHealth, refreshLocation, refreshPreference])
 
   /**
    * 打开支持页面。
@@ -274,6 +301,34 @@ export default function SettingsScreen() {
             <Text style={styles.rowLabel}>数据存储</Text>
             <Text style={styles.rowValue}>仅本机</Text>
           </View>
+        </View>
+
+        <Text style={styles.groupTitle}>外观</Text>
+        <View style={styles.group}>
+          <View style={styles.themeWrap}>
+            {THEME_OPTIONS.map((option) => {
+              const active = preference === option.value
+              return (
+                <Pressable
+                  key={option.value}
+                  style={[styles.themeChip, active && styles.themeChipActive]}
+                  onPress={() => onSelectTheme(option.value)}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: active }}
+                  accessibilityLabel={`外观 ${option.label}`}
+                >
+                  <Text style={[styles.themeChipText, active && styles.themeChipTextActive]}>
+                    {option.label}
+                  </Text>
+                </Pressable>
+              )
+            })}
+          </View>
+          <Text style={styles.themeHint}>
+            {preference === 'system'
+              ? `跟随系统外观（当前系统：${systemScheme === 'dark' ? '深色' : '浅色'}）`
+              : '已锁定当前外观，不随系统切换'}
+          </Text>
         </View>
 
         {/*
@@ -550,7 +605,8 @@ export default function SettingsScreen() {
   )
 }
 
-const styles = StyleSheet.create({
+function makeStyles(colors: ThemeColors, shadow: ThemeShadows) {
+  return StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: colors.canvas,
@@ -764,4 +820,37 @@ const styles = StyleSheet.create({
     lineHeight: 18,
     marginTop: spacing.sm,
   },
-})
+  /** 外观三选一胶囊：与 ChipRow 同一套边框 / 填充 / 语义色 */
+  themeWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    paddingTop: spacing.sm,
+  },
+  themeChip: {
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.xs + 2,
+    borderRadius: radius.lg,
+    borderWidth: 1,
+    borderColor: colors.border,
+    marginRight: spacing.sm,
+    marginBottom: spacing.sm,
+  },
+  themeChipActive: {
+    backgroundColor: colors.ink,
+    borderColor: colors.ink,
+  },
+  themeChipText: {
+    color: colors.ink,
+    fontSize: fontSize.sm,
+  },
+  themeChipTextActive: {
+    color: colors.onInk,
+  },
+  themeHint: {
+    fontSize: fontSize.xs,
+    color: colors.muted,
+    lineHeight: 18,
+    paddingBottom: spacing.sm,
+  },
+  })
+}

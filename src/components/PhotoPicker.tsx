@@ -2,7 +2,8 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { GestureResponderEvent, LayoutChangeEvent, PanResponderInstance } from 'react-native'
 import { Animated, Image, PanResponder, Pressable, StyleSheet, Text, View } from 'react-native'
 import { getDisplayPhotoPath } from '../photo'
-import { colors, fontSize, radius, spacing } from '../theme'
+import { fontSize, radius, spacing, useTheme } from '../theme'
+import type { ThemeColors } from '../theme'
 import { PressableScale } from './PressableScale'
 import { SectionTitle } from './SectionTitle'
 
@@ -93,6 +94,8 @@ interface PhotoCellProps {
  */
 const PhotoCell = memo(function PhotoCell(props: PhotoCellProps) {
   const { path, thumbnailUri, index, size, originX, originY, dragging, onRemove, onDragStart, onDragMove, onDragEnd } = props
+  const { colors } = useTheme()
+  const styles = useMemo(() => makeStyles(colors), [colors])
 
   // 跟手位移。用 setValue 直接写、不走动画：手指的每一帧就是目标位置。
   const translate = useRef(new Animated.ValueXY({ x: 0, y: 0 })).current
@@ -245,6 +248,8 @@ const PhotoCell = memo(function PhotoCell(props: PhotoCellProps) {
  * 每移动一格就回写父状态会让整页（含实时预览）跟着重渲染，拖动会掉帧。
  */
 export const PhotoPicker = memo(function PhotoPicker({ photos, max, onAdd, onRemove, onReorder }: PhotoPickerProps) {
+  const { colors } = useTheme()
+  const styles = useMemo(() => makeStyles(colors), [colors])
   const [order, setOrder] = useState<string[]>(photos)
   const [gridWidth, setGridWidth] = useState(0)
   const [dragIndex, setDragIndex] = useState<number | null>(null)
@@ -363,7 +368,8 @@ export const PhotoPicker = memo(function PhotoPicker({ photos, max, onAdd, onRem
   )
 })
 
-const styles = StyleSheet.create({
+function makeStyles(colors: ThemeColors) {
+  return StyleSheet.create({
   addBtn: {
     borderWidth: 1,
     borderStyle: 'dashed',
@@ -443,4 +449,5 @@ const styles = StyleSheet.create({
     fontSize: fontSize.lg,
     lineHeight: fontSize.lg + 2,
   },
-})
+  })
+}

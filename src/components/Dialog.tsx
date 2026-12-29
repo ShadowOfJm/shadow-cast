@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Animated, Modal, Pressable, StyleSheet, Text, View } from 'react-native'
-import { colors, fontSize, lineHeight, radius, shadow, spacing } from '../theme'
+import { fontSize, lineHeight, radius, spacing, useTheme } from '../theme'
+import type { ThemeColors, ThemeShadows } from '../theme'
 
 export interface DialogAction {
   /** 按钮文字 */
@@ -49,6 +50,8 @@ const SCALE_FROM = 0.96
  * 也比 `animationType="fade"` 多了缩放这一层，弹窗不会「凭空出现/消失」。
  */
 export function Dialog({ visible, title, message, actions, onRequestClose }: DialogProps) {
+  const { colors, shadow } = useTheme()
+  const styles = useMemo(() => makeStyles(colors, shadow), [colors, shadow])
   // shown 与 visible 分离：visible 变 false 时先播完出场动画，再把 shown 置回 false 卸载。
   // 少了这一层，关闭就是硬切——进场有 160ms 缩放，消失却没有过渡（见 Toast 的同款做法）。
   const [shown, setShown] = useState(visible)
@@ -135,12 +138,14 @@ export function Dialog({ visible, title, message, actions, onRequestClose }: Dia
               {actions.map((action, index) => (
                 <Pressable
                   key={`${action.label}-${index}`}
-                  style={[styles.action, actionStyle(action.variant)]}
+                  style={[styles.action, actionStyle(action.variant, styles)]}
                   onPress={() => onActionPress(action)}
                   accessibilityRole="button"
                   accessibilityLabel={action.label}
                 >
-                  <Text style={[styles.actionText, actionTextStyle(action.variant)]}>{action.label}</Text>
+                  <Text style={[styles.actionText, actionTextStyle(action.variant, styles)]}>
+                    {action.label}
+                  </Text>
                 </Pressable>
               ))}
             </View>
@@ -152,20 +157,21 @@ export function Dialog({ visible, title, message, actions, onRequestClose }: Dia
 }
 
 /** 按钮底色 / 描边 */
-function actionStyle(variant: DialogAction['variant']) {
+function actionStyle(variant: DialogAction['variant'], styles: ReturnType<typeof makeStyles>) {
   if (variant === 'danger') return styles.actionDanger
   if (variant === 'plain') return styles.actionPlain
   return styles.actionPrimary
 }
 
 /** 按钮文字颜色 */
-function actionTextStyle(variant: DialogAction['variant']) {
+function actionTextStyle(variant: DialogAction['variant'], styles: ReturnType<typeof makeStyles>) {
   if (variant === 'danger') return styles.actionTextDanger
   if (variant === 'plain') return styles.actionTextPlain
   return styles.actionTextPrimary
 }
 
-const styles = StyleSheet.create({
+function makeStyles(colors: ThemeColors, shadow: ThemeShadows) {
+  return StyleSheet.create({
   root: {
     flex: 1,
     justifyContent: 'center',
@@ -235,4 +241,5 @@ const styles = StyleSheet.create({
   actionTextPlain: {
     color: colors.muted,
   },
-})
+  })
+}

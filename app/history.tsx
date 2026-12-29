@@ -15,7 +15,8 @@ import { TabBar } from '../src/components/TabBar'
 import { TopSafeArea } from '../src/components/TopSafeArea'
 import { PressableScale } from '../src/components/PressableScale'
 import { useTabBarPadding } from '../src/hooks/useTabBarPadding'
-import { colors, fontSize, radius, shadow, spacing } from '../src/theme'
+import { fontSize, radius, spacing, useTheme } from '../src/theme'
+import type { ThemeColors, ThemeShadows } from '../src/theme'
 import type { Card } from '../src/types'
 
 interface CardSection {
@@ -87,6 +88,8 @@ interface CardRowProps {
  */
 const CardRow = memo(function CardRow({ item, onOpen, onDelete }: CardRowProps) {
   const { card, displayDate, displayWeather, photoMissing, thumbnailUri } = item
+  const { colors, shadow } = useTheme()
+  const styles = useMemo(() => makeStyles(colors, shadow), [colors, shadow])
   return (
     <View style={styles.card}>
       <View style={styles.rowWrap}>
@@ -140,6 +143,8 @@ const CardRow = memo(function CardRow({ item, onOpen, onDelete }: CardRowProps) 
 })
 
 export default function HistoryScreen() {
+  const { colors, shadow } = useTheme()
+  const styles = useMemo(() => makeStyles(colors, shadow), [colors, shadow])
   const [cards, setCards] = useState<Card[]>([])
   // 缺图卡片：库里有引用、磁盘上已经没有对应文件了。
   // 这些卡片照样显示正文，只在缩略图位置标「照片丢失」，不让它变成一片空白。
@@ -257,7 +262,8 @@ export default function HistoryScreen() {
   )
 }
 
-const styles = StyleSheet.create({
+function makeStyles(colors: ThemeColors, shadow: ThemeShadows) {
+  return StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: colors.canvas,
@@ -446,4 +452,5 @@ const styles = StyleSheet.create({
     fontSize: fontSize.sm,
     color: colors.muted,
   },
-})
+  })
+}

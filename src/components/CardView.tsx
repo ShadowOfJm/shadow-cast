@@ -3,7 +3,8 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { TemplateName } from '../types';
 import { getTemplate } from '../templates';
 import { Image, StyleSheet, Text, View } from 'react-native';
-import { colors, fontSize, lineHeight, radius, shadow, spacing } from '../theme';
+import { fontSize, lineHeight, radius, spacing, useTheme } from '../theme';
+import type { ThemeColors, ThemeShadows } from '../theme';
 import { CAPTION_MAX_LINES, fitCaption } from '../lib/captionLayout';
 import { formatDisplayDate, parseDisplayDate } from '../lib/date';
 import { formatWeather, getWeatherGradient, weatherGradientBands } from '../lib/weather';
@@ -104,6 +105,8 @@ function sunArcFor(
  */
 export const CardView = memo(function CardView(props: CardViewProps): JSX.Element {
   const { date, weather, mood, location, caption, template, photos, sunTimes, now, onReadyChange } = props;
+  const { colors, shadow } = useTheme();
+  const styles = useMemo(() => makeStyles(colors, shadow), [colors, shadow]);
   const width = props.width ?? DEFAULT_CARD_WIDTH;
   const theme = useMemo(() => getTemplate(template), [template]);
   const list = useMemo(() => photos.slice(0, MAX_PHOTOS), [photos]);
@@ -355,7 +358,8 @@ export const CardView = memo(function CardView(props: CardViewProps): JSX.Elemen
   );
 });
 
-const styles = StyleSheet.create({
+function makeStyles(colors: ThemeColors, shadow: ThemeShadows) {
+  return StyleSheet.create({
   card: {
     borderRadius: radius.md,
     borderWidth: 1,
@@ -487,4 +491,5 @@ const styles = StyleSheet.create({
   caption: {
     marginTop: spacing.sm,
   },
-});
+  })
+}

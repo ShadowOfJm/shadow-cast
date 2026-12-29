@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ElementRef } from 'react'
 import { ActivityIndicator, PixelRatio, Pressable, ScrollView, Text, useWindowDimensions, View } from 'react-native'
 import { StyleSheet } from 'react-native'
@@ -15,7 +15,8 @@ import { Dialog } from '../../src/components/Dialog'
 import { PressableScale } from '../../src/components/PressableScale'
 import { showToast } from '../../src/components/Toast'
 import { useSunTimes } from '../../src/hooks/useSunTimes'
-import { colors, fontSize, radius, spacing } from '../../src/theme'
+import { fontSize, radius, spacing, useTheme } from '../../src/theme'
+import type { ThemeColors } from '../../src/theme'
 import type { Card } from '../../src/types'
 
 const EXPORT_WIDTH = 1080
@@ -29,6 +30,8 @@ const READY_TIMEOUT_MS = 8000
 
 export default function CardDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>()
+  const { colors } = useTheme()
+  const styles = useMemo(() => makeStyles(colors), [colors])
   const [card, setCard] = useState<Card | null>(null)
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState<'save' | 'share' | null>(null)
@@ -318,13 +321,16 @@ export default function CardDetailScreen() {
   )
 }
 
-const styles = StyleSheet.create({
+function makeStyles(colors: ThemeColors) {
+  return StyleSheet.create({
   root: {
     flex: 1,
+    backgroundColor: colors.canvas,
   },
   content: {
     padding: spacing.lg,
     paddingBottom: spacing.xxl,
+    backgroundColor: colors.canvas,
   },
   previewWrap: {
     alignSelf: 'center',
@@ -414,4 +420,5 @@ const styles = StyleSheet.create({
     fontSize: fontSize.lg,
     fontWeight: '600',
   },
-})
+  })
+}
